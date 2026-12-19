@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -39,7 +40,7 @@ private data class TopLevelDestination(
 
 private val topLevelDestinations = listOf(
     TopLevelDestination(Screen.Dashboard, R.string.nav_dashboard, Icons.Filled.Shield),
-    TopLevelDestination(Screen.Nodes, R.string.nav_nodes, Icons.Filled.List),
+    TopLevelDestination(Screen.Nodes, R.string.nav_nodes, Icons.AutoMirrored.Filled.List),
     TopLevelDestination(Screen.Wallet, R.string.nav_wallet, Icons.Filled.AccountBalanceWallet),
     TopLevelDestination(Screen.Settings, R.string.nav_settings, Icons.Filled.Settings),
 )

@@ -51,12 +51,16 @@ import network.sentinel.dvpn.app.BuildConfig
 import network.sentinel.dvpn.app.R
 import network.sentinel.dvpn.app.system.BatteryOptimizationHelper
 import network.sentinel.dvpn.app.system.NotificationPermissionHelper
+import network.sentinel.dvpn.app.ui.common.util.Formats
 import network.sentinel.dvpn.core.sentinel.environment.Environments
 
-/** Escrow slider bounds and step, expressed in on-chain base units (1e-8 DVPN). */
-private const val ESCROW_MIN_BASE_UNITS = 1_000_000uL   // 0.01 DVPN
-private const val ESCROW_MAX_BASE_UNITS = 10_000_000uL  // 0.10 DVPN
-private const val ESCROW_STEP_BASE_UNITS = 1_000_000uL  // 0.01 DVPN
+/**
+ * Escrow slider bounds and step, in on-chain base units of the Devnet DVPN
+ * mint (Token-2022, 1e-6 DVPN per base unit).
+ */
+private const val ESCROW_MIN_BASE_UNITS = 100_000uL   // 0.1 DVPN
+private const val ESCROW_MAX_BASE_UNITS = 1_000_000uL // 1.0 DVPN
+private const val ESCROW_STEP_BASE_UNITS = 100_000uL  // 0.1 DVPN
 
 /**
  * Settings tab: network environment (Devnet enabled, Mainnet gated off),
@@ -111,11 +115,10 @@ fun SettingsScreen(
             SettingsSection(title = stringResource(R.string.settings_escrow_title)) {
                 val value = current.escrowDepositBaseUnits
                     .coerceIn(ESCROW_MIN_BASE_UNITS, ESCROW_MAX_BASE_UNITS)
-                val dvpn = value.toDouble() / 100_000_000.0
                 Text(
                     text = stringResource(
                         R.string.settings_escrow_value,
-                        String.format(java.util.Locale.US, "%.2f", dvpn),
+                        Formats.dvpnNumber(value),
                     ),
                     style = MaterialTheme.typography.titleMedium,
                 )

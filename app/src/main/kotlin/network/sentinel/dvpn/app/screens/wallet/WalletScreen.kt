@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -86,17 +88,43 @@ fun WalletScreen(
     val uiState by walletViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    // One-shot events → snackbars are surfaced via the activity snackbar by
-    // collecting into a small message state; keep simple text here.
+    // One-shot events are surfaced as a native dialog (project rule: no
+    // snackbars / transient text). MnemonicRevealed is consumed below.
     var eventMessage by remember { mutableStateOf<String?>(null) }
+    var eventIsError by remember { mutableStateOf(false) }
     LaunchedEffect(walletViewModel) {
         walletViewModel.events.collect { event ->
             when (event) {
-                is WalletEvent.Info -> eventMessage = event.message
-                is WalletEvent.Error -> eventMessage = event.message
+                is WalletEvent.Info -> {
+                    eventIsError = false
+                    eventMessage = event.message
+                }
+                is WalletEvent.Error -> {
+                    eventIsError = true
+                    eventMessage = event.message
+                }
                 is WalletEvent.MnemonicRevealed -> Unit // handled below
             }
         }
+    }
+    eventMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { eventMessage = null },
+            title = {
+                Text(
+                    text = stringResource(
+                        if (eventIsError) R.string.wallet_event_error_title
+                        else R.string.wallet_event_info_title,
+                    ),
+                )
+            },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { eventMessage = null }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
     }
     // Biometric-gated reveal result, held only in composition memory.
     var revealedWords by remember { mutableStateOf<List<String>?>(null) }
@@ -121,6 +149,7 @@ fun WalletScreen(
             onReveal = {
                 val activity = context as? FragmentActivity
                 if (activity == null) {
+                    eventIsError = true
                     eventMessage = context.getString(R.string.wallet_biometric_unavailable)
                 } else if (BiometricGate.canAuthenticate(activity)) {
                     BiometricGate.authenticate(
@@ -131,6 +160,7 @@ fun WalletScreen(
                         onError = { /* user canceled or sensor error; silently drop */ },
                     )
                 } else {
+                    eventIsError = true
                     eventMessage = context.getString(R.string.wallet_biometric_unavailable)
                 }
             },
@@ -460,13 +490,15 @@ private fun WalletViewContent(
                     }
                 }
                 TextButton(onClick = {
-                    val url = "https://explorer.solana.com/address/${state.publicKeyBase58}"
+                    // Solscan with the devnet cluster — explorer.solana.com
+                    // without ?cluster=devnet shows an empty mainnet page.
+                    val url = "https://solscan.io/account/${state.publicKeyBase58}?cluster=devnet"
                     context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.parse(url)),
                     )
                 }) {
                     Icon(
-                        imageVector = Icons.Filled.OpenInNew,
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )

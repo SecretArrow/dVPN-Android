@@ -66,7 +66,7 @@ class AppSettingsStore @Inject constructor(
     /**
      * Sets the channel escrow deposit used when opening a new channel.
      *
-     * DVPN has 8 decimals, so 2_000_000 base units = 0.02 DVPN.
+     * The Devnet DVPN mint has 6 decimals, so 200_000 base units = 0.2 DVPN.
      */
     suspend fun setEscrowDepositBaseUnits(value: ULong) {
         require(value > 0u) { "escrow deposit must be positive" }
@@ -125,8 +125,8 @@ class AppSettingsStore @Inject constructor(
     }
 }
 
-/** Default escrow: 2_000_000 base units = 0.02 DVPN (8 decimals). */
-val DEFAULT_ESCROW_BASE_UNITS: ULong = 2_000_000u
+/** Default escrow: 200_000 base units = 0.2 DVPN (Devnet mint, 6 decimals). */
+val DEFAULT_ESCROW_BASE_UNITS: ULong = 200_000u
 
 /** Default tunnel DNS resolvers. */
 val DEFAULT_DNS_SERVERS: List<String> = listOf("1.1.1.1", "8.8.8.8")

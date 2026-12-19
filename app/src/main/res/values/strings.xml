@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Sentinel dVPN</string>
+    <string name="app_name">Sentinel Android</string>
     <string name="notification_channel_tunnel_name">VPN Connection</string>
     <string name="notification_channel_tunnel_desc">Shows while the VPN tunnel is active</string>
     <string name="notification_channel_events_name">Session Events</string>
@@ -113,6 +113,8 @@
     <string name="wallet_reveal_title">Reveal seed phrase</string>
     <string name="wallet_reveal_subtitle">Authenticate to show your 24 words</string>
     <string name="wallet_biometric_unavailable">Biometric or device-credential unlock is required to reveal the seed phrase</string>
+    <string name="wallet_event_info_title">Wallet</string>
+    <string name="wallet_event_error_title">Something went wrong</string>
     <string name="wallet_wipe">Wipe wallet</string>
     <string name="wallet_wipe_title">Wipe wallet?</string>
     <string name="wallet_wipe_text_1">This removes the encrypted seed phrase from this device. You need the phrase itself to restore access.</string>

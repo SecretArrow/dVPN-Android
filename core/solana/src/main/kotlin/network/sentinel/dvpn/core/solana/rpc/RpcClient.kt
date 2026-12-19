@@ -36,7 +36,7 @@ import kotlin.random.Random
  * @param client OkHttp client used for every request; supply a shared client
  * with connection pooling for production use.
  */
-class SolanaRpcClient(
+open class SolanaRpcClient(
     private val endpoint: String,
     private val client: OkHttpClient,
 ) {
@@ -106,8 +106,11 @@ class SolanaRpcClient(
     /**
      * Fetches all accounts owned by [programId], optionally filtered by exact
      * data size. Returns `(pubkey, decodedData)` pairs.
+     *
+     * Open for testing: unit tests substitute a scripted implementation
+     * instead of a live HTTP endpoint.
      */
-    suspend fun getProgramAccounts(
+    open suspend fun getProgramAccounts(
         programId: Pubkey,
         dataSize: Long? = null,
     ): List<Pair<Pubkey, ByteArray>> {
@@ -237,15 +240,41 @@ class SolanaRpcClient(
         return response.obj("result").obj("value").str("amount").toULong()
     }
 
+    /**
+     * Returns the decimals of an SPL / Token-2022 mint account, decoded from
+     * its raw 82-byte layout (u64 supply, u8 decimals, u8 initialized, …).
+     * Used to verify that the environment's configured decimals actually
+     * match the on-chain mint — a mismatch silently breaks every displayed
+     * amount (the "balance reads zero / wrong scale" class of bug).
+     */
+    suspend fun getMintDecimals(mint: Pubkey): Int {
+        val account = getAccountInfo(mint) ?: throw IOException("mint $mint not found")
+        val data = account.first ?: throw IOException("mint $mint has no data")
+        if (data.size < 45) throw IOException("mint $mint data too short (${data.size}B)")
+        // Offset 4 (Anchor 8-byte discriminator + optional padding is NOT
+        // present on raw SPL mints): supply u64 at 0, decimals u8 at 8.
+        val decimals = data[8].toInt() and 0xFF
+        if (decimals !in 0..18) throw IOException("implausible mint decimals $decimals")
+        return decimals
+    }
+
     // ------------------------------------------------------------------
     // Transport
     // ------------------------------------------------------------------
 
     /**
-     * Performs one JSON-RPC call, retrying on HTTP 429 (rate limited) up to
-     * three times with linear backoff plus jitter.
+     * Performs one JSON-RPC call, retrying on rate limits with capped
+     * exponential backoff plus jitter.
      *
-     * @throws SolanaRpcException when the response carries a JSON-RPC error.
+     * The public `api.devnet.solana.com` endpoint aggressively returns 429
+     * both as HTTP status and as JSON-RPC error code 429 — the previous
+     * linear 3×500ms retry was not enough for CI or first-launch balance
+     * fetches, which surfaced as "DVPN balance never loads". Both shapes are
+     * retried here; HTTP-level retries re-issue the request directly, while
+     * JSON-RPC-level 429/-32005 re-enter the same backoff loop.
+     *
+     * @throws SolanaRpcException when the response carries a non-retryable
+     *   JSON-RPC error.
      * @throws IOException on network failures or non-retryable HTTP errors.
      */
     suspend fun rpcCall(method: String, params: JsonElement? = null): JsonObject =
@@ -267,7 +296,7 @@ class SolanaRpcClient(
                 if (response.code == 429 && attempt < MAX_RETRIES) {
                     response.close()
                     attempt++
-                    delay(RATE_LIMIT_BASE_DELAY_MS * attempt + Random.nextLong(250))
+                    delay(backoffMs(attempt))
                     continue
                 }
                 try {
@@ -277,10 +306,15 @@ class SolanaRpcClient(
                     val parsed = json.parseToJsonElement(responseBody).jsonObject
                     val error = parsed.objOrNull("error")
                     if (error != null) {
-                        throw SolanaRpcException(
-                            error.getLongOrNull("code")?.toInt() ?: -1,
-                            error.strOrNull("message") ?: "unknown error",
-                        )
+                        val code = error.getLongOrNull("code")?.toInt() ?: -1
+                        val message = error.strOrNull("message") ?: "unknown error"
+                        // JSON-RPC level rate limit: retry with backoff too.
+                        if ((code == 429 || code == -32005) && attempt < MAX_RETRIES) {
+                            attempt++
+                            delay(backoffMs(attempt))
+                            continue
+                        }
+                        throw SolanaRpcException(code, message)
                     }
                     return@withContext parsed
                 } finally {
@@ -294,6 +328,14 @@ class SolanaRpcClient(
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
+
+    /**
+     * Capped exponential backoff for retry attempt [attempt] (1-based):
+     * ~0.5s, 1s, 2s, 4s, 5s, 5s… plus 0–250ms jitter.
+     */
+    private fun backoffMs(attempt: Int): Long =
+        (RATE_LIMIT_BASE_DELAY_MS shl (attempt - 1).coerceAtMost(4))
+            .coerceAtMost(RATE_LIMIT_MAX_DELAY_MS) + Random.nextLong(250)
 
     private fun commitmentObject(): JsonObject = buildJsonObject {
         put("commitment", "confirmed")
@@ -325,7 +367,8 @@ class SolanaRpcClient(
         requireNotNull((this as? JsonPrimitive)?.content) { "expected string, got $this" }
 
     private companion object {
-        const val MAX_RETRIES = 3
+        const val MAX_RETRIES = 5
         const val RATE_LIMIT_BASE_DELAY_MS = 500L
+        const val RATE_LIMIT_MAX_DELAY_MS = 5_000L
     }
 }

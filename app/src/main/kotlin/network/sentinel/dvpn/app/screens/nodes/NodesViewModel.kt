@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 import network.sentinel.dvpn.app.session.ActiveSessionState
 import network.sentinel.dvpn.app.session.SessionOrchestrator
 import network.sentinel.dvpn.core.sentinel.discovery.NodeDiscovery
-import network.sentinel.dvpn.core.sentinel.environment.Environments
+import network.sentinel.dvpn.core.sentinel.environment.SentinelEnvironment
 import network.sentinel.dvpn.core.sentinel.model.NodeInfo
 import javax.inject.Inject
 
@@ -67,6 +67,7 @@ sealed interface NodesUiState {
 @HiltViewModel
 class NodesViewModel @Inject constructor(
     private val nodeDiscovery: NodeDiscovery,
+    private val environment: SentinelEnvironment,
     sessionOrchestrator: SessionOrchestrator,
 ) : ViewModel() {
 
@@ -88,10 +89,10 @@ class NodesViewModel @Inject constructor(
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             _state.update { current ->
-                if (current is NodesUiState.Data) current.copy(refreshing = true)
+                if (current is NodesUiState.Data) current.copy(refreshing = true, error = null)
                 else NodesUiState.Loading
             }
-            val result = nodeDiscovery.queryListedNodes(Environments.DEVNET)
+            val result = nodeDiscovery.queryListedNodes(environment)
             val nodes = result.getOrNull()
             if (nodes == null) {
                 _state.update { current ->
@@ -116,7 +117,10 @@ class NodesViewModel @Inject constructor(
                     pda = node.pda.toBase58(),
                     country = node.country,
                     uri = node.uri,
-                    pricePerGbDvpn = node.channelPricePerGb.toDouble() / 100_000_000.0,
+                    // Base units per GB -> whole tokens via the environment's
+                    // mint decimals (6 on Devnet), never a hard-coded 1e8.
+                    pricePerGbDvpn = node.channelPricePerGb.toDouble() /
+                        environment.baseUnitsPerToken.toDouble(),
                     healthy = health[node.pda]?.let { it.status == "ok" },
                     wireguard = node.supportsWireguard(),
                     node = node,

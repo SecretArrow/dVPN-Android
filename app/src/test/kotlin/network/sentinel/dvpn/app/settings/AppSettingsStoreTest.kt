@@ -40,7 +40,7 @@ class AppSettingsStoreTest {
     fun `defaults match the documented economics`() = runBlocking {
         val store = newStore()
         val settings = store.current()
-        assertThat(settings.escrowDepositBaseUnits).isEqualTo(2_000_000uL)
+        assertThat(settings.escrowDepositBaseUnits).isEqualTo(200_000uL)
         assertThat(settings.dnsServers).containsExactly("1.1.1.1", "8.8.8.8").inOrder()
         assertThat(settings.autoReconnect).isTrue()
         assertThat(settings.killSwitch).isTrue()
@@ -50,14 +50,14 @@ class AppSettingsStoreTest {
     @Test
     fun `setters round-trip through the datastore`() = runBlocking {
         val store = newStore()
-        store.setEscrowDepositBaseUnits(5_000_000u)
+        store.setEscrowDepositBaseUnits(500_000u)
         store.setDnsServers(listOf("9.9.9.9", " 8.8.4.4 ", "9.9.9.9"))
         store.setAutoReconnect(false)
         store.setKillSwitch(false)
         store.setBatteryExemptionAsked(true)
 
         val settings = store.current()
-        assertThat(settings.escrowDepositBaseUnits).isEqualTo(5_000_000uL)
+        assertThat(settings.escrowDepositBaseUnits).isEqualTo(500_000uL)
         // Trimmed and de-duplicated.
         assertThat(settings.dnsServers).containsExactly("9.9.9.9", "8.8.4.4").inOrder()
         assertThat(settings.autoReconnect).isFalse()
@@ -88,7 +88,7 @@ class AppSettingsStoreTest {
 
     @Test
     fun `orchestrator default constant stays aligned with settings default`() {
-        // 0.02 DVPN == 2_000_000 base units in both places.
+        // 0.2 DVPN == 200_000 base units (6-decimals Devnet mint) in both places.
         assertThat(SessionOrchestrator.ESCROW_DEFAULT_BASE_UNITS.toLong())
             .isEqualTo(DEFAULT_ESCROW_BASE_UNITS.toLong())
     }

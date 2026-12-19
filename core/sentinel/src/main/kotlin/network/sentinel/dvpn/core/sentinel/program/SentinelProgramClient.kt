@@ -258,6 +258,9 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
     /**
      * Returns the DVPN token balance of [owner] in base units. When the owner
      * has no associated token account yet, returns zero.
+     *
+     * Amounts are raw mint base units — callers convert to whole tokens with
+     * [SentinelEnvironment.decimals] (6 on Devnet), NEVER a hard-coded 10^8.
      */
     suspend fun dvpnTokenBalance(env: SentinelEnvironment, owner: Pubkey): Result<ULong> = runCatching {
         val ata = deriveOwnerAta(env, owner)
@@ -268,6 +271,14 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
             rpc.getTokenAccountBalance(ata)
         }
     }
+
+    /**
+     * The on-chain decimals of the environment's DVPN mint. Lets callers
+     * verify their configured [SentinelEnvironment.decimals] actually match
+     * the deployed mint (a mismatch silently breaks every amount shown).
+     */
+    suspend fun mintDecimals(env: SentinelEnvironment): Result<Int> =
+        runCatching { rpc.getMintDecimals(env.mint) }
 
     // ------------------------------------------------------------------
     // PDA helpers (public for reuse across modules)

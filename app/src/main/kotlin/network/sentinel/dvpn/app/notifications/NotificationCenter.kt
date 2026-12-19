@@ -89,7 +89,7 @@ class NotificationCenter @Inject constructor(
     fun showConnected(country: String?) {
         post(
             channelId = DvpnApplication.CHANNEL_EVENTS,
-            title = "Connected to Sentinel dVPN",
+            title = "Connected to Sentinel Android",
             text = "Traffic is being routed through ${country ?: "the selected node"}",
         )
     }
@@ -108,7 +108,7 @@ class NotificationCenter @Inject constructor(
         post(
             channelId = DvpnApplication.CHANNEL_EVENTS,
             title = "Disconnected",
-            text = "Your Sentinel dVPN session has ended.",
+            text = "Your Sentinel Android session has ended.",
         )
     }
 

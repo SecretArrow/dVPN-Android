@@ -6,15 +6,16 @@ import org.junit.Test
 /**
  * Golden-value tests for the pure JVM formatting helpers.
  *
- * DVPN uses 8 decimals (base unit 1e-8), SOL uses 9 (lamport 1e-9).
+ * DVPN uses the Devnet Token-2022 mint's 6 decimals (base unit 1e-6), SOL
+ * uses 9 (lamport 1e-9).
  */
 class FormatsTest {
 
     // ---- formatDvpn ------------------------------------------------------
 
     @Test
-    fun `dvpn 2 million base units is 0_0200`() {
-        assertThat(Formats.formatDvpn(2_000_000uL)).isEqualTo("0.0200 DVPN")
+    fun `dvpn 2 million base units is 2 whole tokens`() {
+        assertThat(Formats.formatDvpn(2_000_000uL)).isEqualTo("2.0000 DVPN")
     }
 
     @Test
@@ -24,17 +25,30 @@ class FormatsTest {
 
     @Test
     fun `dvpn one whole token`() {
-        assertThat(Formats.formatDvpn(100_000_000uL)).isEqualTo("1.0000 DVPN")
+        assertThat(Formats.formatDvpn(1_000_000uL)).isEqualTo("1.0000 DVPN")
     }
 
     @Test
     fun `dvpn large value keeps whole units`() {
-        assertThat(Formats.formatDvpn(123_450_000_000_000uL)).isEqualTo("1234500.0000 DVPN")
+        assertThat(Formats.formatDvpn(123_450_000_000_000uL)).isEqualTo("123450000.0000 DVPN")
     }
 
     @Test
     fun `dvpn fraction truncates to 4 display decimals`() {
-        assertThat(Formats.formatDvpn(12_345uL)).isEqualTo("0.0001 DVPN")
+        assertThat(Formats.formatDvpn(12_345uL)).isEqualTo("0.0123 DVPN")
+    }
+
+    @Test
+    fun `dvpn legacy 8-decimals override still works`() {
+        // A future Mainnet environment may use the classic SPL 8-decimals
+        // mint; callers can pass the scale explicitly.
+        assertThat(Formats.formatDvpn(2_000_000uL, decimals = 8)).isEqualTo("0.0200 DVPN")
+    }
+
+    @Test
+    fun `dvpnNumber has no symbol`() {
+        assertThat(Formats.dvpnNumber(2_500_000uL)).isEqualTo("2.5000")
+        assertThat(Formats.dvpnNumber(1_234uL)).isEqualTo("0.0012")
     }
 
     // ---- formatSol -------------------------------------------------------

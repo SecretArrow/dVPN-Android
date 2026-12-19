@@ -72,7 +72,7 @@ object AppModule {
     @Singleton
     fun nodeApiClient(): NodeApiClient = NodeApiClient()
 
-    /** On-chain channel/payment client for the Sentinel dVPN program. */
+    /** On-chain channel/payment client for the Sentinel program. */
     @Provides
     @Singleton
     fun sentinelProgramClient(rpc: SolanaRpcClient): SentinelProgramClient =

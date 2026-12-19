@@ -5,6 +5,14 @@ import network.sentinel.dvpn.core.solana.model.Pubkey
 /**
  * A deployable Sentinel network environment: cluster RPC endpoint, program
  * and mint addresses, explorer base URL and display metadata.
+ *
+ * @param decimals the DVPN mint's decimals — the scale between base units
+ *   and whole tokens (Devnet Token-2022 mint has 6, the legacy Mainnet SPL
+ *   token has 8). Every amount conversion MUST use this, never a hard-coded
+ *   10^8.
+ * @param explorerAddressUrl template for viewing an address; `%s` is the
+ *   Base58 pubkey. Must carry the cluster parameter for non-mainnet
+ *   networks (e.g. `?cluster=devnet`) so explorers open the right data.
  */
 data class SentinelEnvironment(
     val id: String,
@@ -16,7 +24,16 @@ data class SentinelEnvironment(
     val explorerUrl: String,
     val currencySymbol: String,
     val isDevnet: Boolean,
-)
+    val decimals: Int = 6,
+    val explorerAddressUrl: String = "https://solscan.io/account/%s?cluster=devnet",
+) {
+    /** Base units per one whole token on this environment's mint. */
+    val baseUnitsPerToken: ULong = 10uL.let { factor ->
+        var result = 1uL
+        repeat(decimals) { result *= factor }
+        result
+    }
+}
 
 /**
  * Registry of the environments the app can connect to.
@@ -38,9 +55,11 @@ object Environments {
         rpcUrl = "https://api.devnet.solana.com",
         programId = Pubkey.fromString("J52dyXW3a6mkatvrQct3fo6dA9vqUtcsdBt5gGqrTBXs"),
         mint = Pubkey.fromString("Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa"),
-        explorerUrl = "https://explorer.solana.com",
+        explorerUrl = "https://solscan.io",
         currencySymbol = "DVPN",
         isDevnet = true,
+        decimals = 6,
+        explorerAddressUrl = "https://solscan.io/account/%s?cluster=devnet",
     )
 
     /** All environments available in the app, preferred one first. */

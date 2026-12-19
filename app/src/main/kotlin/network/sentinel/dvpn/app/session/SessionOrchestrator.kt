@@ -60,15 +60,16 @@ import kotlin.math.max
  *
  * ## Escrow economics
  *
- * All amounts are on-chain base units of the DVPN token, which has **8
- * decimals**: 1 DVPN = 100_000_000 base units. The default escrow of
- * [ESCROW_DEFAULT_BASE_UNITS] = 2_000_000 base units is 0.02 DVPN. The
- * keepalive loop compares the node-reported cumulative consumption against the
- * ledger escrow and, once `consumed + ESCROW_MARGIN_BASE_UNITS` exceeds the
- * escrow, posts a voucher for the consumed amount (so the node can redeem
- * on-chain) and then tops the channel up by [TOPUP_BASE_UNITS]. Vouchers are
- * also posted every [VOUCHER_EVERY_N_LOOPS] loop ticks as the settlement
- * cadence, so the node can redeem periodically instead of only at close.
+ * All amounts are on-chain base units of the DVPN token. The Devnet mint is
+ * a Token-2022 mint with **6 decimals**: 1 DVPN = 1_000_000 base units. The
+ * default escrow of [ESCROW_DEFAULT_BASE_UNITS] = 200_000 base units is
+ * 0.2 DVPN. The keepalive loop compares the node-reported cumulative
+ * consumption against the ledger escrow and, once
+ * `consumed + ESCROW_MARGIN_BASE_UNITS` exceeds the escrow, posts a voucher
+ * for the consumed amount (so the node can redeem on-chain) and then tops
+ * the channel up by [TOPUP_BASE_UNITS]. Vouchers are also posted every
+ * [VOUCHER_EVERY_N_LOOPS] loop ticks as the settlement cadence, so the node
+ * can redeem periodically instead of only at close.
  *
  * ## Reconnect ladder
  *
@@ -796,16 +797,16 @@ class SessionOrchestrator @Inject constructor(
         return Result.failure(IllegalStateException(message))
     }
 
-    /** Base units → DVPN display string (8 decimals). */
+    /** Base units → DVPN display string (Devnet mint: 6 decimals). */
     private fun formatDvpn(baseUnits: ULong): String =
-        "%.4f".format(baseUnits.toLong() / 100_000_000.0)
+        "%.4f".format(baseUnits.toLong() / 1_000_000.0)
 
     companion object {
-        /** Default channel escrow: 2_000_000 base units = 0.02 DVPN (8 decimals). */
-        const val ESCROW_DEFAULT_BASE_UNITS: ULong = 2_000_000u
+        /** Default channel escrow: 200_000 base units = 0.2 DVPN (6 decimals). */
+        const val ESCROW_DEFAULT_BASE_UNITS: ULong = 200_000u
 
         /** Escrow top-up amount per top-up transaction, in base units. */
-        const val TOPUP_BASE_UNITS: ULong = 2_000_000u
+        const val TOPUP_BASE_UNITS: ULong = 200_000u
 
         /** In-process keepalive cadence (voucher/status refresh). */
         const val KEEPALIVE_INTERVAL_MS: Long = 20_000L
@@ -817,7 +818,7 @@ class SessionOrchestrator @Inject constructor(
         val RECONNECT_BACKOFF_MS: LongArray = longArrayOf(2_000, 5_000, 10_000)
 
         /** Consumption headroom before an escrow top-up is triggered. */
-        const val ESCROW_MARGIN_BASE_UNITS: ULong = 500_000u
+        const val ESCROW_MARGIN_BASE_UNITS: ULong = 50_000u
 
         /** Post a settlement voucher every Nth keepalive tick. */
         const val VOUCHER_EVERY_N_LOOPS: Long = 3

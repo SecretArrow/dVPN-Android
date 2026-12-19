@@ -4,13 +4,18 @@
 [![Release](https://github.com/SecretArrow/dVPN-Android/actions/workflows/release.yml/badge.svg)](https://github.com/SecretArrow/dVPN-Android/actions/workflows/release.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-Unofficial, community-built **Sentinel dVPN client for Android** — a decentralized
+Unofficial, community-built **Sentinel Android** dVPN client — a decentralized
 VPN running on the Solana blockchain. Nodes are discovered from on-chain
 accounts, tunnels are WireGuard-based, and sessions are paid per-second through
 on-chain payment channels in DVPN.
 
 > **Status: devnet only.** The client targets the Sentinel devnet program; no
 > Mainnet program is deployed yet. See the disclaimer below.
+>
+> **Devnet token scale:** the devnet DVPN mint
+> (`Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa`, Token-2022) has **6 decimals**
+> — 1 DVPN = 1_000_000 base units. All UI amounts scale by the environment's
+> mint decimals, never a hard-coded 10^8.
 
 ## Architecture
 

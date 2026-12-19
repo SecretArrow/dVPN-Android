@@ -6,13 +6,20 @@ import kotlin.math.abs
 /**
  * Pure formatting helpers for the UI layer. All functions are JVM-only so
  * they are directly unit-testable (see `FormatsTest`).
+ *
+ * DVPN decimals come from the active Sentinel environment: the Devnet
+ * Token-2022 mint (`Hen2LV…`) has **6** decimals — NOT the legacy 8 — so the
+ * default here is 6 and callers may override it per call when a future
+ * environment needs a different scale.
  */
 object Formats {
 
-    private const val DVPN_DECIMALS = 8
+    /** Devnet DVPN mint decimals (Token-2022 mint `Hen2LV…`). */
+    const val DVPN_DECIMALS: Int = 6
+
     private const val SOL_DECIMALS = 9
 
-    /** Scaled decimal string of an unscaled integer amount, e.g. `2_000_000u @ 8dp -> "0.0200"`. */
+    /** Scaled decimal string of an unscaled integer amount, e.g. `2_000_000u @ 6dp -> "2.0000"`. */
     fun formatScaled(baseUnits: ULong, decimals: Int, displayDecimals: Int): String {
         val whole = baseUnits / 10uL.powSafe(decimals)
         val fraction = baseUnits % 10uL.powSafe(decimals)
@@ -26,17 +33,17 @@ object Formats {
         }
     }
 
-    /** DVPN base units (8 decimals) to a 4-decimal display string, e.g. `2000000u -> "0.0200"`. */
-    fun formatDvpn(baseUnits: ULong): String =
-        "${formatScaled(baseUnits, DVPN_DECIMALS, 4)} DVPN"
+    /** DVPN base units to a 4-decimal display string, e.g. `2_000_000u @ 6dp -> "2.0000 DVPN"`. */
+    fun formatDvpn(baseUnits: ULong, decimals: Int = DVPN_DECIMALS): String =
+        "${formatScaled(baseUnits, decimals, 4)} DVPN"
 
     /** SOL lamports (9 decimals) to a 4-decimal display string, e.g. `1_000_000_000u -> "1.0000"`. */
     fun formatSol(lamports: ULong): String =
         "${formatScaled(lamports, SOL_DECIMALS, 4)} SOL"
 
     /** Raw DVPN number without the symbol (for compact stat cards). */
-    fun dvpnNumber(baseUnits: ULong): String =
-        formatScaled(baseUnits, DVPN_DECIMALS, 4)
+    fun dvpnNumber(baseUnits: ULong, decimals: Int = DVPN_DECIMALS): String =
+        formatScaled(baseUnits, decimals, 4)
 
     /** Raw SOL number without the symbol. */
     fun solNumber(lamports: ULong): String =
