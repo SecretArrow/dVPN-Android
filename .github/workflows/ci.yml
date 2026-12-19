@@ -129,11 +129,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: |
-            ./gradlew :app:connectedDebugAndroidTest --stacktrace || TEST_FAILED=1
-            adb logcat -d -s AndroidRuntime:E System.err:W "*:F" > "$GITHUB_STEP_SUMMARY-logcat.txt" 2>/dev/null || true
-            adb logcat -d -s AndroidRuntime:E "*:F" | head -100 > e2e-crash.txt 2>/dev/null || true
-            echo '----- e2e logcat (crashes) -----' && cat e2e-crash.txt
-            if [ "${TEST_FAILED:-0}" = "1" ]; then exit 1; fi
+            chmod +x scripts/e2e_run.sh && bash scripts/e2e_run.sh
 
       - name: Upload instrumented test reports
         if: always()

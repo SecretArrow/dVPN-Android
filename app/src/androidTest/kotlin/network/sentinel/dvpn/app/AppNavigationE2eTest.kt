@@ -4,7 +4,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dagger.hilt.android.testing.HiltAndroidRule
@@ -27,8 +26,9 @@ import org.junit.runner.RunWith
  *  3. The Wallet tab offers wallet creation without crashing.
  *  4. Settings renders its Network section.
  *
- * Text lookups tolerate duplicates (nav label + screen title may match the
- * same string) by addressing the first matching node.
+ * CI emulators are slow to produce the first frame, so every test first
+ * WAITS for a known dashboard string instead of assuming the hierarchy is
+ * already composed (waitForIdle can return before the first composition).
  */
 @HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
@@ -43,10 +43,21 @@ class AppNavigationE2eTest {
     private fun firstWithText(text: String) =
         composeRule.onAllNodesWithText(text, substring = false).onFirst()
 
+    /** Blocks until the first Compose frame shows [text] (30s CI timeout). */
+    private fun awaitText(text: String) {
+        composeRule.waitUntil(timeoutMillis = 30_000) {
+            try {
+                composeRule.onAllNodesWithText(text, substring = false)
+                    .fetchSemanticsNodes().isNotEmpty()
+            } catch (e: IllegalStateException) {
+                false
+            }
+        }
+    }
+
     @Test
     fun appLaunchesToDashboardWithEmptyWalletState() {
-        composeRule.waitForIdle()
-        // Dashboard title is visible (nav label or screen title).
+        awaitText("Dashboard")
         firstWithText("Dashboard").assertIsDisplayed()
         // Fresh install: the dashboard invites the user to browse nodes.
         firstWithText("Browse nodes").assertIsDisplayed()
@@ -54,12 +65,11 @@ class AppNavigationE2eTest {
 
     @Test
     fun bottomNavigationReachesAllFourTabs() {
-        composeRule.waitForIdle()
+        awaitText("Dashboard")
 
         firstWithText("Nodes").performClick()
         composeRule.waitForIdle()
-        // Nodes screen shows its header ("Nodes" title).
-        firstWithText("Nodes").assertIsDisplayed()
+        firstWithText("Refresh nodes").assertIsDisplayed()
 
         firstWithText("Wallet").performClick()
         composeRule.waitForIdle()
@@ -76,7 +86,7 @@ class AppNavigationE2eTest {
 
     @Test
     fun walletTabShowsCreateWalletEntry() {
-        composeRule.waitForIdle()
+        awaitText("Dashboard")
         firstWithText("Wallet").performClick()
         composeRule.waitForIdle()
         firstWithText("Create wallet").performClick()
