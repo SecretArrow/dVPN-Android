@@ -146,10 +146,12 @@ class TransactionGoldenTest {
         assertThat(message[1].toInt() and 0xff).isEqualTo(0)
         assertThat(message[2].toInt() and 0xff).isEqualTo(2) // other + memo program
 
-        // Canonical key order from solders: payer, second signer, other, program.
+        // Canonical key order (solders): payer, second signer, then the
+        // readonly non-signers in ascending-pubkey order — the memo program
+        // (0x054a..) sorts before `other` (0xf768..).
         val keys = tx.accountKeys
         assertThat(keys).containsExactly(
-            publicKey, secondPubkey, other, memoProgram,
+            publicKey, secondPubkey, memoProgram, other,
         ).inOrder()
     }
 
