@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.rule.GrantPermissionRule
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import org.junit.Rule
@@ -36,6 +37,17 @@ class AppNavigationE2eTest {
 
     private val hiltRule = HiltAndroidRule(this)
     private val composeRule = createAndroidComposeRule<MainActivity>()
+
+    /**
+     * Grants POST_NOTIFICATIONS before the activity launches. MainActivity
+     * requests it on first composition (API 33+); without this rule the
+     * system permission dialog covers the activity, pauses it and the
+     * Compose hierarchy is never queryable — the exact failure seen on the
+     * CI emulator ("topActivity=GrantPermissionsActivity").
+     */
+    @get:Rule
+    val permissionRule: GrantPermissionRule =
+        GrantPermissionRule.grant(android.Manifest.permission.POST_NOTIFICATIONS)
 
     @get:Rule
     val rule: RuleChain = RuleChain.outerRule(hiltRule).around(composeRule)
