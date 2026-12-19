@@ -137,7 +137,7 @@ jobs:
           cat notes.md
 
       - name: Upload APKs as workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: signed-apks
           path: ${{ env.APK_DIR }}/*.apk
