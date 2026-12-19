@@ -129,7 +129,14 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: |
-            ./gradlew :app:connectedDebugAndroidTest --stacktrace
+            ./gradlew :app:connectedDebugAndroidTest --stacktrace || TEST_FAILED=1
+            # Always dump crash-relevant logcat for diagnosis.
+            adb logcat -d | grep -iE "AndroidRuntime|FATAL|network.sentinel.dvpn" | tail -200 > e2e-logcat.txt || true
+            if [ -f e2e-logcat.txt ]; then
+              echo "----- e2e logcat (crash lines) -----"
+              cat e2e-logcat.txt
+            fi
+            [ "${TEST_FAILED:-0}" = "0" ]
 
       - name: Upload instrumented test reports
         if: always()
