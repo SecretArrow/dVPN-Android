@@ -97,27 +97,38 @@ jobs:
           OUT_DIR="$RUNNER_TEMP/apks"
           mkdir -p "$OUT_DIR"
 
-          # ABI split outputs follow <app>-<abi>-release.apk plus the
-          # universal <app>-release.apk (see splits.abi in app/build.gradle.kts).
+          # app/build.gradle.kts already names every output exactly
+          # dVPN-Android_<version>_<abi>.apk (universal included), so the
+          # workflow only copies the produced APKs and validates names.
           shopt -s nullglob
-          for apk in "$APK_DIR"/*-release.apk "$APK_DIR"/*-release-unsigned.apk; do
-            [ -f "$apk" ] || continue
-            base="$(basename "$apk")"
-            case "$base" in
-              *-arm64-v8a-*)   abi="arm64-v8a" ;;
-              *-armeabi-v7a-*) abi="armeabi-v7a" ;;
-              *-x86_64-*)      abi="x86_64" ;;
-              *-x86-*)         abi="x86" ;;
-              *)               abi="universal" ;;
-            esac
-            out="dVPN-Android_${VERSION}_${abi}.apk"
-            cp "$apk" "$OUT_DIR/$out"
+          apks=("$APK_DIR"/dVPN-Android_"${VERSION}"_*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "::error::No APKs matching dVPN-Android_${VERSION}_<abi>.apk in $APK_DIR"
+            ls -la "$APK_DIR" || true
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do cp "$apk" "$OUT_DIR/"; done
+
+          # Exactly the five supported ABIs, each with the exact file name.
+          expected=(
+            "dVPN-Android_${VERSION}_arm64-v8a.apk"
+            "dVPN-Android_${VERSION}_armeabi-v7a.apk"
+            "dVPN-Android_${VERSION}_x86.apk"
+            "dVPN-Android_${VERSION}_x86_64.apk"
+            "dVPN-Android_${VERSION}_universal.apk"
+          )
+          for f in "${expected[@]}"; do
+            [ -f "$OUT_DIR/$f" ] || { echo "::error::Missing $f"; exit 1; }
           done
 
           # Every published APK must carry a real signature (v1/v2).
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs \
-            "$OUT_DIR"/dVPN-Android_${VERSION}_*.apk | grep -m1 "Signer .* certificate DN" \
-            || { echo "::error::APK signature verification failed"; exit 1; }
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          for f in "${expected[@]}"; do
+            "$APKSIGNER" verify --print-certs "$OUT_DIR/$f" > /dev/null \
+              || { echo "::error::Signature verification failed for $f"; exit 1; }
+          done
+          echo "All ${#expected[@]} APKs verified:"
+          "$APKSIGNER" verify --print-certs "$OUT_DIR/dVPN-Android_${VERSION}_universal.apk" | head -3
 
           ls -la "$OUT_DIR"
           echo "APK_DIR=$OUT_DIR" >> "$GITHUB_ENV"

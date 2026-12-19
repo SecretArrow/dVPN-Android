@@ -46,7 +46,7 @@ android {
             val vn = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() }
                 ?: versionName
             output.outputFileName = when (abi) {
-                null -> "dVPN-Android_${vn}.apk"
+                null -> "dVPN-Android_${vn}_universal.apk"
                 else -> "dVPN-Android_${vn}_$abi.apk"
             }
         }
