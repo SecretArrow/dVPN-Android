@@ -16,8 +16,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavDestination.Companion.hasRoute
-import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -29,20 +29,19 @@ import network.sentinel.dvpn.app.screens.nodes.NodesScreen
 import network.sentinel.dvpn.app.screens.settings.SettingsScreen
 import network.sentinel.dvpn.app.screens.wallet.WalletScreen
 import network.sentinel.dvpn.core.sentinel.model.NodeInfo
-import kotlin.reflect.KClass
 
-/** Bottom bar entry: route type, label, icon. */
+/** Bottom bar entry: route instance, label, icon. */
 private data class TopLevelDestination(
-    val route: KClass<out Screen>,
+    val route: Screen,
     val labelRes: Int,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
 )
 
 private val topLevelDestinations = listOf(
-    TopLevelDestination(Screen.Dashboard::class, R.string.nav_dashboard, Icons.Filled.Shield),
-    TopLevelDestination(Screen.Nodes::class, R.string.nav_nodes, Icons.Filled.List),
-    TopLevelDestination(Screen.Wallet::class, R.string.nav_wallet, Icons.Filled.AccountBalanceWallet),
-    TopLevelDestination(Screen.Settings::class, R.string.nav_settings, Icons.Filled.Settings),
+    TopLevelDestination(Screen.Dashboard, R.string.nav_dashboard, Icons.Filled.Shield),
+    TopLevelDestination(Screen.Nodes, R.string.nav_nodes, Icons.Filled.List),
+    TopLevelDestination(Screen.Wallet, R.string.nav_wallet, Icons.Filled.AccountBalanceWallet),
+    TopLevelDestination(Screen.Settings, R.string.nav_settings, Icons.Filled.Settings),
 )
 
 /**
@@ -72,6 +71,9 @@ fun DvpnApp(
                     NavigationBarItem(
                         selected = selected,
                         onClick = {
+                            // Navigate with the route INSTANCE (data object);
+                            // passing the KClass makes kotlinx.serialization
+                            // try to serialize ClassReference and crash.
                             navController.navigate(destination.route) {
                                 // Single top: re-selecting the current tab never stacks duplicates.
                                 popUpTo(navController.graph.findStartDestination().id) {
