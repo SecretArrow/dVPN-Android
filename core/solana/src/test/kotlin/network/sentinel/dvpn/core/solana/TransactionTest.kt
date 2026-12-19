@@ -110,7 +110,9 @@ class TransactionTest {
         assertThat(keys).hasSize(4)
         // Signers first: fee payer leads.
         assertThat(keys[0]).isEqualTo(signerA)
-        // `other` keeps first-seen position among non-signers and merges writable=true.
+        // `other` is the only writable non-signer, so it leads that region
+        // (regions follow header order; within a region keys are sorted by
+        // ascending pubkey, matching solana-sdk's BTreeMap compilation).
         assertThat(keys[1]).isEqualTo(other)
         assertThat(keys).containsNoDuplicates()
 

@@ -15,7 +15,7 @@ import java.util.Base64
  * header (3 bytes: numRequiredSignatures, numReadonlySignedAccounts,
  *         numReadonlyUnsignedAccounts)
  * compact-u16 accountKeysLen
- * accountKeys (32 bytes each, signers first, first-seen order preserved)
+ * accountKeys (32 bytes each, ordered like the header regions)
  * recentBlockhash (32 bytes, NO length prefix — fixed width)
  * compact-u16 instructionCount
  * per instruction: programIdIndex (u8),
@@ -23,10 +23,13 @@ import java.util.Base64
  *                  compact-u16 dataLen, data
  * ```
  *
- * Account keys are deduplicated across all instructions. The legacy format
- * REQUIRES signer accounts to come first: the merged list places all signer
- * metas (in order of first appearance) before non-signer metas. Writable
- * wins over read-only when the same account appears with different flags.
+ * Account key ordering mirrors `solana-sdk`'s `CompiledKeys::compile`:
+ * keys are deduplicated with OR-merged signer/writable flags (program ids
+ * count as readonly non-signers, the fee payer is forced signer+writable),
+ * then emitted as `[feePayer] || writable signers || readonly signers ||
+ * writable non-signers || readonly non-signers`, each region sorted by
+ * ascending pubkeys. The SDK builds the same structure via a `BTreeMap`,
+ * so this reproduction is byte-identical.
  */
 class SolanaTransaction(
     private val feePayer: Pubkey,
@@ -131,51 +134,56 @@ class SolanaTransaction(
 
     /**
      * Returns `(keys, flags)` where keys is the deduplicated merged account
-     * list (signers first) and flags the merged writable/signer bits per key.
+     * list and flags the merged writable/signer bits per key, ordered like
+     * `CompiledKeys::try_into_message_components`:
+     * `[feePayer] || writable signers || readonly signers || writable
+     * non-signers || readonly non-signers`, each region sorted by ascending
+     * pubkeys. The fee payer is forced signer+writable (its instruction
+     * flags, if any, are OR-merged on top).
      */
     private fun mergedAccountKeys(): Pair<List<Pubkey>, List<MetaFlags>> {
-        val signerOrder = LinkedHashMap<Pubkey, MetaFlags>()
-        val otherOrder = LinkedHashMap<Pubkey, MetaFlags>()
+        val keyMetaMap = HashMap<Pubkey, MetaFlags>()
 
-        fun put(map: LinkedHashMap<Pubkey, MetaFlags>, meta: AccountMeta) {
-            val existing = map[meta.pubkey]
-            map[meta.pubkey] = MetaFlags(
-                writable = (existing?.writable ?: false) || meta.writable,
-                signer = (existing?.signer ?: false) || meta.signer,
+        fun record(pubkey: Pubkey, writable: Boolean, signer: Boolean) {
+            val existing = keyMetaMap[pubkey] ?: MetaFlags(writable = false, signer = false)
+            keyMetaMap[pubkey] = MetaFlags(
+                writable = existing.writable || writable,
+                signer = existing.signer || signer,
             )
         }
 
-        fun record(meta: AccountMeta) {
-            if (signerOrder.containsKey(meta.pubkey)) {
-                // Already a signer slot: merge flags in place.
-                put(signerOrder, meta)
-            } else if (meta.signer) {
-                // Promote to the signer section: remove any non-signer entry
-                // so the key appears exactly once (legacy messages require
-                // all signer accounts up front).
-                otherOrder.remove(meta.pubkey)
-                put(signerOrder, meta)
-            } else {
-                put(otherOrder, meta)
-            }
-        }
-
-        // Ensure the fee payer occupies signer slot 0 even when no instruction
-        // references it explicitly.
-        record(AccountMeta(feePayer, writable = true, signer = true))
-
         for (ix in instructions) {
+            // The program id is a readonly non-signer account of the message.
+            record(ix.programId, writable = false, signer = false)
             for (meta in ix.keys) {
-                record(meta)
+                record(meta.pubkey, writable = meta.writable, signer = meta.signer)
             }
-            // The program id must appear in the account keys array too:
-            // instructions reference it by index (readonly, non-signer).
-            record(AccountMeta(ix.programId, writable = false, signer = false))
         }
+        // The fee payer is forced signer+writable, like the SDK's plain
+        // assignments after the instruction loop.
+        record(feePayer, writable = true, signer = true)
 
-        val keys = signerOrder.keys + otherOrder.keys
-        val flags = signerOrder.values + otherOrder.values
-        return Pair(keys.toList(), flags.toList())
+        fun region(writable: Boolean, signer: Boolean): List<Pair<Pubkey, MetaFlags>> =
+            keyMetaMap.entries
+                .filter { it.value.signer == signer && it.value.writable == writable }
+                .sortedWith { a, b -> compareUnsignedBytes(a.key.bytes, b.key.bytes) }
+                .map { it.key to it.value }
+
+        // Payer first, then the four header regions. The payer is excluded
+        // from the signer region by construction (already emitted).
+        val ordered = mutableListOf<Pair<Pubkey, MetaFlags>>()
+        val payerFlags = keyMetaMap.getValue(feePayer)
+        ordered.add(feePayer to payerFlags)
+        region(writable = true, signer = true).forEach { (k, _) ->
+            if (k != feePayer) ordered.add(k to keyMetaMap.getValue(k))
+        }
+        ordered.addAll(region(writable = false, signer = true))
+        ordered.addAll(region(writable = true, signer = false))
+        ordered.addAll(region(writable = false, signer = false))
+
+        val keys = ordered.map { it.first }
+        val flags = ordered.map { it.second }
+        return Pair(keys, flags)
     }
 
     /** Orders signer objects to match the signer section of the account keys. */
@@ -195,4 +203,14 @@ class SolanaTransaction(
     }
 
     private data class MetaFlags(val writable: Boolean, val signer: Boolean)
+
+    /** Unsigned lexicographic byte comparison (BTreeMap<Pubkey> ordering). */
+    private fun compareUnsignedBytes(a: ByteArray, b: ByteArray): Int {
+        val n = minOf(a.size, b.size)
+        for (i in 0 until n) {
+            val cmp = (a[i].toInt() and 0xff).compareTo(b[i].toInt() and 0xff)
+            if (cmp != 0) return cmp
+        }
+        return a.size.compareTo(b.size)
+    }
 }
