@@ -121,7 +121,9 @@ androidComponents {
             }
         }
         variant.outputs.forEach { output ->
-            val abi = output.filters.firstOrNull { it.filterType == "ABI" }?.identifier
+            val abi = output.filters.firstOrNull {
+                it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI
+            }?.identifier
             val offset = when (abi) {
                 "armeabi-v7a" -> 1_000_000
                 "arm64-v8a" -> 2_000_000
