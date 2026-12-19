@@ -51,9 +51,10 @@ class TransactionTest {
     @Test
     fun `serialize produces expected legacy layout`() {
         val message = simpleTransferTransaction().serialize()
-        // header(3) + keysCountLen(1) + 2 keys * 32 + blockhashLen(1) + 32
+        // header(3) + keysCountLen(1) + 3 keys * 32 (fee payer, recipient,
+        // system program) + blockhashLen(1) + 32
         // + ixCount(1) + ix: programIdIdx(1) + accountsLen(1) + 2 idx + dataLen(1) + 12
-        assertThat(message).hasLength(3 + 1 + 64 + 1 + 32 + 1 + 1 + 1 + 2 + 1 + 12)
+        assertThat(message).hasLength(3 + 1 + 96 + 1 + 32 + 1 + 1 + 1 + 2 + 1 + 12)
         // numRequiredSignatures == 1 (fee payer only)
         assertThat(message[0].toInt() and 0xff).isEqualTo(1)
     }

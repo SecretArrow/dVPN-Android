@@ -12,12 +12,29 @@ import org.robolectric.RobolectricTestRunner
 /**
  * Robolectric test of [AppSettingsStore] against a real Preferences DataStore
  * in the application's files dir.
+ *
+ * Each test swaps in its own DataStore file (unique per test method) via
+ * [AppSettingsStore.testOverrideDataStore] so parallel test methods never
+ * share persisted state.
  */
 @RunWith(RobolectricTestRunner::class)
 class AppSettingsStoreTest {
 
-    private fun newStore(): AppSettingsStore =
-        AppSettingsStore(ApplicationProvider.getApplicationContext<Context>())
+    private val testName: String by lazy {
+        Throwable().stackTrace.first { it.className == javaClass.name }.methodName
+    }
+
+    private fun newStore(): AppSettingsStore {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dir = java.io.File(context.filesDir, "test-dstore-${testName}-${System.nanoTime()}")
+        dir.mkdirs()
+        val store = AppSettingsStore(context)
+        store.testOverrideDataStore =
+            androidx.datastore.preferences.core.PreferenceDataStoreFactory.create {
+                java.io.File(dir, "dvpn_settings.preferences_pb")
+            }
+        return store
+    }
 
     @Test
     fun `defaults match the documented economics`() = runBlocking {

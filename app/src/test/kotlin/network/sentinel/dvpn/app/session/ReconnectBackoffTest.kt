@@ -46,8 +46,8 @@ class ReconnectBackoffTest {
     @Test
     fun `economic constants keep documented 8-decimal DVPN semantics`() {
         // 0.02 DVPN at 8 decimals.
-        assertThat(SessionOrchestrator.ESCROW_DEFAULT_BASE_UNITS).isEqualTo(2_000_000u)
-        assertThat(SessionOrchestrator.TOPUP_BASE_UNITS).isEqualTo(2_000_000u)
+        assertThat(SessionOrchestrator.ESCROW_DEFAULT_BASE_UNITS).isEqualTo(2_000_000uL)
+        assertThat(SessionOrchestrator.TOPUP_BASE_UNITS).isEqualTo(2_000_000uL)
         // Keepalive cadence is 20 seconds.
         assertThat(SessionOrchestrator.KEEPALIVE_INTERVAL_MS).isEqualTo(20_000L)
         assertThat(SessionOrchestrator.VOUCHER_EVERY_N_LOOPS).isEqualTo(3L)

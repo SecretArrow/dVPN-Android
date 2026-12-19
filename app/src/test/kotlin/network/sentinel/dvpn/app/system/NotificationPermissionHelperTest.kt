@@ -1,23 +1,28 @@
 package network.sentinel.dvpn.app.system
 
-import android.app.Activity
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.rule.GrantPermissionRule
 import com.google.common.truth.Truth.assertThat
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 /**
- * Robolectric tests for the POST_NOTIFICATIONS runtime-permission helper.
+ * The *granted* half of the POST_NOTIFICATIONS helper tests. Kept in its own
+ * class because [GrantPermissionRule] applies per class; the ungranted case
+ * lives in [NotificationPermissionHelperUngrantedTest] without the rule.
  */
 @RunWith(RobolectricTestRunner::class)
 class NotificationPermissionHelperTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
+
+    @get:Rule
+    val notificationPermission: GrantPermissionRule =
+        GrantPermissionRule.grant(android.Manifest.permission.POST_NOTIFICATIONS)
 
     @Test
     @Config(sdk = [32])
@@ -27,24 +32,15 @@ class NotificationPermissionHelperTest {
 
     @Test
     @Config(sdk = [34])
-    fun `on api 33plus ungranted permission reports denied`() {
-        // Robolectric starts with no runtime permissions granted.
-        assertThat(NotificationPermissionHelper.isGranted(context)).isFalse()
-    }
-
-    @Test
-    @Config(sdk = [34])
     fun `on api 33plus granted permission reports granted`() {
-        val pm = context.packageManager
-        org.robolectric.Shadows.shadowOf(pm).grantPermissions(
-            android.Manifest.permission.POST_NOTIFICATIONS,
-        )
+        // GrantPermissionRule grants POST_NOTIFICATIONS before this test.
         assertThat(NotificationPermissionHelper.isGranted(context)).isTrue()
     }
 
     @Test
     @Config(sdk = [32])
     fun `rationale is never needed below api 33`() {
-        val activity = Robolectric.buildActivity(Activity::class.java).get()
+        val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).get()
         assertThat(NotificationPermissionHelper.shouldShowRationale(activity)).isFalse()
-    }}
+    }
+}

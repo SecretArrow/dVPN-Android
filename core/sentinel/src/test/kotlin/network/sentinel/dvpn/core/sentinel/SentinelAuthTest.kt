@@ -115,7 +115,7 @@ class SentinelAuthTest {
         // LE u64 timestamp 1700000000 = 0x6553F100
         assertThat(message.copyOfRange(18, 26))
             .isEqualTo(
-                byteArrayOf(0x00, 0xf1.toByte(), 0x53, 0x66, 0, 0, 0, 0)
+                byteArrayOf(0x00, 0xf1.toByte(), 0x53, 0x65, 0, 0, 0, 0)
             )
         // 16 zero nonce bytes
         assertThat(message.copyOfRange(26, 42)).isEqualTo(ByteArray(16))

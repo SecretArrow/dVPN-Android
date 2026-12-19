@@ -22,13 +22,13 @@ class SessionModelsTest {
         owner = Pubkey.fromBytes(Random.nextBytes(32)),
         status = 1u,
         listedAt = 0L,
-        channelPricePerGb = 10_000u,
-        channelPricePerHour = 1_000u,
-        leasePricePerHour = 1_000u,
+        channelPricePerGb = 10_000uL,
+        channelPricePerHour = 1_000uL,
+        leasePricePerHour = 1_000uL,
         protocols = 1u,
         country = "DE",
         uri = "https://node.example.com",
-        bond = 100u,
+        bond = 100uL,
     )
 
     @Test
@@ -55,7 +55,7 @@ class SessionModelsTest {
         assertThat(state.event).isEqualTo(SessionEvent.Idle)
         assertThat(state.isConnected).isFalse()
         assertThat(state.isBusy).isFalse()
-        assertThat(state.cumulativeBaseUnits).isEqualTo(0u)
+        assertThat(state.cumulativeBaseUnits).isEqualTo(0uL)
         assertThat(state.tunnelState).isEqualTo(TunnelState.DISCONNECTED)
     }
 
@@ -64,8 +64,8 @@ class SessionModelsTest {
         val state = ActiveSessionState(
             event = SessionEvent.Connected,
             ledger = LedgerInfo(
-                escrowBaseUnits = 2_000_000u,
-                redeemedBaseUnits = 100u,
+                escrowBaseUnits = 2_000_000uL,
+                redeemedBaseUnits = 100uL,
                 cumulativeBaseUnits = 123_456u,
             ),
             tunnelState = TunnelState.CONNECTED,
@@ -73,7 +73,7 @@ class SessionModelsTest {
         )
         assertThat(state.isConnected).isTrue()
         assertThat(state.isBusy).isFalse()
-        assertThat(state.cumulativeBaseUnits).isEqualTo(123_456u)
+        assertThat(state.cumulativeBaseUnits).isEqualTo(123_456uL)
     }
 
     @Test
@@ -109,6 +109,6 @@ class SessionModelsTest {
         val state = ActiveSessionState(
             consumption = ConsumptionInfo(owedBaseUnits = 5u, settledBaseUnits = 1u),
         )
-        assertThat(state.cumulativeBaseUnits).isEqualTo(0u)
+        assertThat(state.cumulativeBaseUnits).isEqualTo(0uL)
     }
 }

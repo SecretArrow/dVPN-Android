@@ -144,6 +144,10 @@ class SolanaTransaction(
                 // Already a signer slot: merge flags in place.
                 put(signerOrder, meta)
             } else if (meta.signer) {
+                // Promote to the signer section: remove any non-signer entry
+                // so the key appears exactly once (legacy messages require
+                // all signer accounts up front).
+                otherOrder.remove(meta.pubkey)
                 put(signerOrder, meta)
             } else {
                 put(otherOrder, meta)
@@ -158,6 +162,9 @@ class SolanaTransaction(
             for (meta in ix.keys) {
                 record(meta)
             }
+            // The program id must appear in the account keys array too:
+            // instructions reference it by index (readonly, non-signer).
+            record(AccountMeta(ix.programId, writable = false, signer = false))
         }
 
         val keys = signerOrder.keys + otherOrder.keys

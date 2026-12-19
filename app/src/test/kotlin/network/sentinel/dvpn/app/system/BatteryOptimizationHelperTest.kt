@@ -9,8 +9,13 @@ import org.robolectric.RobolectricTestRunner
 
 /**
  * Robolectric tests for [BatteryOptimizationHelper] intents and defaults.
+ *
+ * Pinned to SDK 34 so the tests resolve against the cached android-all 34
+ * image; Robolectric's fallback default SDK is not guaranteed to match the
+ * compile target.
  */
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [34])
 class BatteryOptimizationHelperTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()

@@ -16,3 +16,4 @@ keystore.properties
 .externalNativeBuild
 .cxx
 .kotlin/
+local.repositories.gradle.kts

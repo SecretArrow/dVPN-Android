@@ -2,7 +2,6 @@ package network.sentinel.dvpn.core.sentinel
 
 import com.google.common.truth.Truth.assertThat
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import network.sentinel.dvpn.core.solana.model.Pubkey
 import network.sentinel.dvpn.core.sentinel.model.NodeInfo
@@ -26,18 +25,17 @@ class NodeInfoDecodeTest {
 
         val node = NodeInfo.decode(pda, data)
         assertThat(node.pda).isEqualTo(pda)
-        assertThat(node.nodeId)
-            .isEqualTo(hexToBytes(goldenJson().decoded.node_id))
-        assertThat(node.owner.toBase58()).isEqualTo(goldenJson().decoded.owner)
-        assertThat(node.status).isEqualTo(goldenJson().decoded.status.toUByte())
-        assertThat(node.listedAt).isEqualTo(goldenJson().decoded.listed_at)
-        assertThat(node.channelPricePerGb).isEqualTo(goldenJson().decoded.ch_gb.toULong())
-        assertThat(node.channelPricePerHour).isEqualTo(goldenJson().decoded.ch_hr.toULong())
-        assertThat(node.leasePricePerHour).isEqualTo(goldenJson().decoded.lease_hr.toULong())
-        assertThat(node.protocols).isEqualTo(goldenJson().decoded.protocols.toUInt())
-        assertThat(node.country).isEqualTo(goldenJson().decoded.country)
-        assertThat(node.uri).isEqualTo(goldenJson().decoded.uri)
-        assertThat(node.bond).isEqualTo(goldenJson().decoded.bond.toULong())
+        assertThat(node.nodeId).isEqualTo(hexToBytes(goldenJson().node_id))
+        assertThat(node.owner.toBase58()).isEqualTo(goldenJson().owner)
+        assertThat(node.status).isEqualTo(goldenJson().status.toUByte())
+        assertThat(node.listedAt).isEqualTo(goldenJson().listed_at)
+        assertThat(node.channelPricePerGb).isEqualTo(goldenJson().ch_gb.toULong())
+        assertThat(node.channelPricePerHour).isEqualTo(goldenJson().ch_hr.toULong())
+        assertThat(node.leasePricePerHour).isEqualTo(goldenJson().lease_hr.toULong())
+        assertThat(node.protocols).isEqualTo(goldenJson().protocols.toUInt())
+        assertThat(node.country).isEqualTo(goldenJson().country)
+        assertThat(node.uri).isEqualTo(goldenJson().uri)
+        assertThat(node.bond).isEqualTo(goldenJson().bond.toULong())
     }
 
     @Test

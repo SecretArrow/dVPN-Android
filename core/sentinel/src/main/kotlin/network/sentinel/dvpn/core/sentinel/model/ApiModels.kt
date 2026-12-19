@@ -66,11 +66,11 @@ data class PeerInfo(
 /** `POST /v1/sessions` reply. */
 @Serializable
 data class OpenSessionResponse(
-    val sessionId: String,
+    @SerialName("session_id") val sessionId: String,
     val peer: PeerInfo,
     val consumption: ConsumptionInfo? = null,
     val ledger: LedgerInfo? = null,
-    val expiresAt: Long? = null,
+    @SerialName("expires_at") val expiresAt: Long? = null,
 ) {
     /**
      * Decodes [peer] into a [WireGuardPeerPayload] when its type is
@@ -86,11 +86,11 @@ data class OpenSessionResponse(
 /** `GET /v1/sessions/{id}` reply. */
 @Serializable
 data class SessionStatusResponse(
-    val sessionId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
     val status: String? = null,
     val consumption: ConsumptionInfo? = null,
     val ledger: LedgerInfo? = null,
-    val closedReason: String? = null,
+    @SerialName("closed_reason") val closedReason: String? = null,
     val peer: PeerInfo? = null,
 )
 

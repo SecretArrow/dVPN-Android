@@ -146,6 +146,6 @@ fun SessionEvent.toFlowStep(): VpnFlowStep = when (this) {
     SessionEvent.StartingTunnel -> VpnFlowStep.STARTING_TUNNEL
     SessionEvent.Connected -> VpnFlowStep.CONNECTED
     is SessionEvent.Reconnecting -> VpnFlowStep.RECONNECTING
-    is SessionEvent.Disconnected -> VpnFlowStep.IDLE
+    is SessionEvent.Disconnected -> VpnFlowStep.STOPPING
     is SessionEvent.Failed -> VpnFlowStep.ERROR
 }

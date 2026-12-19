@@ -18,6 +18,10 @@ object Base58 {
     /**
      * Encodes [bytes] to a Base58 string. An empty array encodes to an empty
      * string; each leading zero byte becomes a '1' prefix character.
+     *
+     * Radix conversion follows the classic Bitcoin `base58.c` algorithm: the
+     * digit buffer is little-endian and every input byte is folded in with a
+     * single upward-running index.
      */
     fun encode(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
@@ -30,15 +34,11 @@ object Base58 {
         for (i in zeros until bytes.size) {
             var carry = bytes[i].toInt() and 0xff
             var j = 0
-            var k = length - 1
-            while (k >= 0 || carry != 0) {
-                carry += 256 * (if (k >= 0) digits[k] else 0)
-                if (j < capacity) {
-                    digits[j] = carry % 58
-                    carry /= 58
-                }
+            while (j < length || carry != 0) {
+                carry += 256 * (if (j < length) digits[j] else 0)
+                digits[j] = carry % 58
+                carry /= 58
                 j++
-                k--
             }
             length = j
         }
@@ -51,6 +51,9 @@ object Base58 {
     /**
      * Decodes a Base58 [string] back to bytes. Leading '1' characters decode to
      * leading zero bytes.
+     *
+     * Same single-index little-endian radix conversion as [encode], in the
+     * opposite direction (58 → 256).
      *
      * @throws IllegalArgumentException if the string contains characters outside
      * the Bitcoin Base58 alphabet.
@@ -69,15 +72,11 @@ object Base58 {
             }
             var carry = ALPHABET_INDEX[c.code]
             var j = 0
-            var k = length - 1
-            while (k >= 0 || carry != 0) {
-                carry += 58 * (if (k >= 0) bytes[k].toInt() and 0xff else 0)
-                if (j < capacity) {
-                    bytes[j] = (carry % 256).toByte()
-                    carry /= 256
-                }
+            while (j < length || carry != 0) {
+                carry += 58 * (if (j < length) bytes[j].toInt() and 0xff else 0)
+                bytes[j] = (carry % 256).toByte()
+                carry /= 256
                 j++
-                k--
             }
             length = j
         }

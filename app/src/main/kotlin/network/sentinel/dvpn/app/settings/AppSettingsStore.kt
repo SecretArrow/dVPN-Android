@@ -44,7 +44,18 @@ class AppSettingsStore @Inject constructor(
     @ApplicationContext context: Context,
 ) {
 
-    private val dataStore = context.appSettingsDataStore
+    private val prodDataStore: DataStore<Preferences> = context.appSettingsDataStore
+
+    /**
+     * Tests swap this to a DataStore backed by a unique temporary directory
+     * so parallel test methods never share persisted state. Always null in
+     * production, where the process-wide delegate above is used (a single
+     * DataStore per process is a DataStore requirement).
+     */
+    internal var testOverrideDataStore: DataStore<Preferences>? = null
+
+    private val dataStore: DataStore<Preferences>
+        get() = testOverrideDataStore ?: prodDataStore
 
     /** Hot flow of the current settings with defaults applied. */
     val flow: Flow<AppSettings> = dataStore.data.map(::toSettings)
