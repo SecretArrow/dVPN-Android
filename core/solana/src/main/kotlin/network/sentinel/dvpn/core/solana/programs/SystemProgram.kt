@@ -36,7 +36,9 @@ object SystemProgram {
             programId = ID,
             keys = listOf(
                 AccountMeta(from, writable = true, signer = true),
-                AccountMeta(to, writable = false, signer = false),
+                // A SOL transfer credits the recipient, so it MUST be
+                // writable — the runtime rejects a readonly destination.
+                AccountMeta(to, writable = true, signer = false),
             ),
             data = data.toByteArray(),
         )
