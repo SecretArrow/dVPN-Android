@@ -67,6 +67,20 @@ class AppNavigationE2eTest {
         }
     }
 
+    /** Blocks until any of [texts] appears (the screen has several terminal states). */
+    private fun awaitAnyText(vararg texts: String) {
+        composeRule.waitUntil(timeoutMillis = 30_000) {
+            try {
+                texts.any { text ->
+                    composeRule.onAllNodesWithText(text, substring = false)
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (e: IllegalStateException) {
+                false
+            }
+        }
+    }
+
     @Test
     fun appLaunchesToDashboardWithEmptyWalletState() {
         awaitText("Dashboard")
@@ -80,11 +94,16 @@ class AppNavigationE2eTest {
         awaitText("Dashboard")
 
         firstWithText("Nodes").performClick()
-        // The nodes tab loads asynchronously; on the offline CI emulator it
-        // settles on the empty-list state ("No listed nodes found…"), the
-        // stable assertion target (the refresh icon lives in the Data
-        // toolbar; the retry button only appears for empty items).
-        awaitText("No listed nodes found")
+        // The nodes tab loads asynchronously and the settled UI depends on
+        // connectivity: a fetch error renders the 'Node list error' banner,
+        // success with zero listed nodes shows 'No listed nodes found…', and
+        // success with nodes shows the 'Search country or URI' bar. Wait for
+        // ANY of the three terminal markers, then assert the tab header.
+        awaitAnyText(
+            "Node list error",
+            "No listed nodes found",
+            "Search country or URI",
+        )
         firstWithText("Nodes").assertIsDisplayed()
 
         firstWithText("Wallet").performClick()
