@@ -36,33 +36,18 @@ android {
         }
     }
 
-    // Release versionCode offsets per ABI so Play-style stores never collide:
-    // universal=base, armeabi-v7a=+1M, arm64-v8a=+2M, x86=+3M, x86_64=+4M.
+    // Per-ABI output naming only. versionCode offsets are applied through the
+    // modern androidComponents API below (BaseVariantOutputImpl.versionCodeOverride
+    // was removed in AGP 8.x; the old applicationVariants block no longer compiles).
     applicationVariants.all {
         outputs.all {
             val output = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
             val abi = output.filters.firstOrNull { it.filterType == "ABI" }?.identifier
-            val abiOffset = when (abi) {
-                "armeabi-v7a" -> 1_000_000
-                "arm64-v8a" -> 2_000_000
-                "x86" -> 3_000_000
-                "x86_64" -> 4_000_000
-                else -> 0 // universal
-            }
-            output.versionCodeOverride = versionCode + abiOffset
-
-            // CI passes -PversionName=<tag without v> on release builds; the
-            // exact published file name is composed by the release workflow.
-            val vn = project.findProperty("versionName") as String?
-            if (!vn.isNullOrBlank()) {
-                output.versionNameOverride = vn
-            }
-
-            // Deterministic output names: dVPN-Android_<version>_<abi>.apk
-            // (the workflow renames on upload; this keeps local builds tidy).
+            val vn = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() }
+                ?: versionName
             output.outputFileName = when (abi) {
-                null -> "dVPN-Android_${output.versionNameOverride ?: versionName}.apk"
-                else -> "dVPN-Android_${output.versionNameOverride ?: versionName}_$abi.apk"
+                null -> "dVPN-Android_${vn}.apk"
+                else -> "dVPN-Android_${vn}_$abi.apk"
             }
         }
     }
@@ -118,6 +103,36 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Modern per-output versioning (public AGP API): distinct versionCodes per
+// ABI so store uploads never collide, and the release versionName injected
+// via -PversionName=<tag> by CI.
+// ---------------------------------------------------------------------------
+androidComponents {
+    onVariants { variant ->
+        val ciVersionName = (project.findProperty("versionName") as String?)
+            ?.takeIf { it.isNotBlank() }
+        if (ciVersionName != null) {
+            variant.outputs.forEach { output ->
+                output.versionName.set(ciVersionName)
+            }
+        }
+        variant.outputs.forEach { output ->
+            val abi = output.filters.firstOrNull { it.filterType == "ABI" }?.identifier
+            val offset = when (abi) {
+                "armeabi-v7a" -> 1_000_000
+                "arm64-v8a" -> 2_000_000
+                "x86" -> 3_000_000
+                "x86_64" -> 4_000_000
+                else -> 0 // universal
+            }
+            if (offset > 0) {
+                output.versionCode.set(1 + offset)
+            }
+        }
     }
 }
 
