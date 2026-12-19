@@ -80,8 +80,12 @@ class AppNavigationE2eTest {
         awaitText("Dashboard")
 
         firstWithText("Nodes").performClick()
-        composeRule.waitForIdle()
-        firstWithText("Refresh nodes").assertIsDisplayed()
+        // The nodes tab loads asynchronously; on the offline CI emulator it
+        // settles on the empty-list state ("No listed nodes found…"), the
+        // stable assertion target (the refresh icon lives in the Data
+        // toolbar; the retry button only appears for empty items).
+        awaitText("No listed nodes found")
+        firstWithText("Nodes").assertIsDisplayed()
 
         firstWithText("Wallet").performClick()
         composeRule.waitForIdle()
