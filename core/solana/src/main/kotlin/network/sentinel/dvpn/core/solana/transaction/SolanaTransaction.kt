@@ -8,17 +8,17 @@ import java.util.Base64
 /**
  * An unsigned legacy Solana transaction.
  *
- * The legacy message layout is:
+ * The legacy message layout (matches the runtime's `Message` deserializer —
+ * see the Solana packet layout spec):
  *
  * ```
  * header (3 bytes: numRequiredSignatures, numReadonlySignedAccounts,
  *         numReadonlyUnsignedAccounts)
  * compact-u16 accountKeysLen
  * accountKeys (32 bytes each, signers first, first-seen order preserved)
- * compact-u16 recentBlockhashLen (= 32)
- * recentBlockhash (32 bytes)
+ * recentBlockhash (32 bytes, NO length prefix — fixed width)
  * compact-u16 instructionCount
- * per instruction: compact-u16 programIdIndex,
+ * per instruction: programIdIndex (u8),
  *                  compact-u16 accountIndexCount, accountIndexes (u8 each),
  *                  compact-u16 dataLen, data
  * ```
@@ -57,18 +57,24 @@ class SolanaTransaction(
         // Account keys.
         out.write(CompactU16.encode(keys.size))
         keys.forEach { out.write(it.bytes) }
-        // Recent blockhash, length-prefixed with compact-u16 (always 32).
+        // Recent blockhash: fixed 32 bytes, no length prefix.
         val blockhashBytes = Base58.decode(recentBlockhash)
-        out.write(CompactU16.encode(blockhashBytes.size))
+        require(blockhashBytes.size == 32) {
+            "recentBlockhash must decode to 32 bytes, was ${blockhashBytes.size}"
+        }
         out.write(blockhashBytes)
         // Instructions.
         out.write(CompactU16.encode(instructions.size))
         for (ix in instructions) {
+            // Program id index is a single u8 (max 255 account keys).
             val programIndex = indexByPubkey.getValue(ix.programId)
-            out.write(CompactU16.encode(programIndex))
+            require(programIndex <= 0xFF) { "too many account keys for legacy message" }
+            out.write(programIndex)
             out.write(CompactU16.encode(ix.keys.size))
             for (meta in ix.keys) {
-                out.write(indexByPubkey.getValue(meta.pubkey))
+                val idx = indexByPubkey.getValue(meta.pubkey)
+                require(idx <= 0xFF) { "too many account keys for legacy message" }
+                out.write(idx)
             }
             out.write(CompactU16.encode(ix.data.size))
             out.write(ix.data)
