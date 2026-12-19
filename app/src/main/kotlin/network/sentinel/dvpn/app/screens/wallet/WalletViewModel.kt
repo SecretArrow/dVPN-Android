@@ -20,6 +20,8 @@ import network.sentinel.dvpn.app.session.SessionOrchestrator
 import network.sentinel.dvpn.core.sentinel.environment.SentinelEnvironment
 import network.sentinel.dvpn.core.sentinel.model.ChannelInfo
 import network.sentinel.dvpn.core.sentinel.program.SentinelProgramClient
+import network.sentinel.dvpn.core.sentinel.program.SentinelProgramClient.DvpnAccount
+import network.sentinel.dvpn.core.solana.model.Pubkey
 import network.sentinel.dvpn.core.wallet.ActiveWallet
 import network.sentinel.dvpn.core.wallet.WalletLockState
 import network.sentinel.dvpn.core.wallet.WalletManager
@@ -41,6 +43,8 @@ sealed interface WalletUiState {
     /**
      * @param publicKeyBase58 full address for copy/explorer actions.
      * @param solLamports / [dvpnBaseUnits] null until fetched or on failure.
+     * @param dvpnAccounts per-token-account breakdown of the DVPN balance
+     *   (ATA first); null until fetched, empty = wallet holds no tDVPN.
      * @param channel the active session's channel account, when loaded.
      * @param channelClosing true while the startCloseChannel tx is in flight.
      */
@@ -48,6 +52,7 @@ sealed interface WalletUiState {
         val publicKeyBase58: String,
         val solLamports: ULong?,
         val dvpnBaseUnits: ULong?,
+        val dvpnAccounts: List<DvpnAccount>?,
         val channel: ChannelInfo?,
         val channelClosing: Boolean,
     ) : WalletUiState
@@ -98,6 +103,7 @@ class WalletViewModel @Inject constructor(
     val sessionState: StateFlow<ActiveSessionState> = sessionOrchestrator.sessionState
 
     private val balances = MutableStateFlow<Pair<ULong?, ULong?>?>(null)
+    private val dvpnAccounts = MutableStateFlow<List<DvpnAccount>?>(null)
     private val channel = MutableStateFlow<ChannelInfo?>(null)
     private val channelClosing = MutableStateFlow(false)
 
@@ -105,13 +111,27 @@ class WalletViewModel @Inject constructor(
     private var mnemonicWords: List<String> = emptyList()
 
     /** Wallet + lock + balances + channel combined into renderable state. */
+    @Suppress("UNCHECKED_CAST")
     val uiState: StateFlow<WalletUiState> = combine(
-        walletManager.activeWallet,
-        walletManager.lockState,
-        balances,
-        channel,
-        channelClosing,
-    ) { active, lock, bal, ch, closing ->
+        combine(
+            walletManager.activeWallet,
+            walletManager.lockState,
+            balances,
+            dvpnAccounts,
+        ) { active, lock, bal, accounts ->
+            arrayOf(active, lock, bal, accounts)
+        },
+        combine(
+            channel,
+            channelClosing,
+        ) { ch, closing -> arrayOf(ch, closing) },
+    ) { head, tail ->
+        val active = head[0] as ActiveWallet?
+        val lock = head[1] as WalletLockState
+        val bal = head[2] as Pair<ULong?, ULong?>?
+        val accounts = head[3] as List<DvpnAccount>?
+        val ch = tail[0] as ChannelInfo?
+        val closing = tail[1] as Boolean
         when {
             active != null && mnemonicWords.isNotEmpty() ->
                 WalletUiState.ShowMnemonic(words = mnemonicWords)
@@ -119,6 +139,7 @@ class WalletViewModel @Inject constructor(
                 publicKeyBase58 = active.publicKey.toBase58(),
                 solLamports = bal?.first,
                 dvpnBaseUnits = bal?.second,
+                dvpnAccounts = accounts,
                 channel = ch,
                 channelClosing = closing,
             )
@@ -139,10 +160,9 @@ class WalletViewModel @Inject constructor(
                 .collect { owner ->
                     if (owner == null) {
                         balances.value = null
+                        dvpnAccounts.value = null
                     } else {
-                        val sol = programClient.solBalance(owner)
-                        val dvpn = programClient.dvpnTokenBalance(environment, owner)
-                        balances.value = Pair(sol.getOrNull(), dvpn.getOrNull())
+                        refreshNow(owner)
                     }
                 }
         }
@@ -161,21 +181,24 @@ class WalletViewModel @Inject constructor(
         }
     }
 
+    /** Fetches SOL + DVPN (all token accounts) balances for [owner]. */
+    private suspend fun refreshNow(owner: Pubkey) {
+        val sol = programClient.solBalance(owner)
+        val accounts = runCatching { programClient.dvpnAccounts(environment, owner) }
+        val dvpnTotal = accounts.map { list -> list.sumOf { it.amountBaseUnits } }
+        balances.value = Pair(sol.getOrNull(), dvpnTotal.getOrNull())
+        dvpnAccounts.value = accounts.getOrNull()
+    }
+
     /** Re-queries SOL and DVPN balances for the active wallet. */
     fun refreshBalances() {
         val owner = walletManager.activeWallet.value?.publicKey ?: return
         viewModelScope.launch {
-            val sol = programClient.solBalance(owner)
-            val dvpn = programClient.dvpnTokenBalance(environment, owner)
-            balances.value = Pair(sol.getOrNull(), dvpn.getOrNull())
-            if (sol.isFailure && dvpn.isFailure) {
+            refreshNow(owner)
+            val failed = balances.value?.first == null && balances.value?.second == null
+            if (failed) {
                 _events.tryEmit(
-                    WalletEvent.Error(
-                        "Balance query failed: " +
-                            (sol.exceptionOrNull()?.message
-                                ?: dvpn.exceptionOrNull()?.message
-                                ?: "unknown error"),
-                    ),
+                    WalletEvent.Error("Balance query failed: try again in a moment"),
                 )
             }
         }

@@ -100,6 +100,11 @@
     <string name="wallet_address_full">Full</string>
     <string name="wallet_copy_address">Copy address</string>
     <string name="wallet_view_explorer">View on explorer</string>
+    <string name="wallet_token_accounts_title">DVPN token accounts</string>
+    <string name="wallet_token_account_ata">main</string>
+    <string name="wallet_token_accounts_more">+%1$d more</string>
+    <string name="wallet_no_tokens_title">No tDVPN in this wallet</string>
+    <string name="wallet_no_tokens_text">This wallet holds no devnet tDVPN in any token account. Faucets send tDVPN to the wallet address — check it on Solscan (devnet) after requesting an airdrop.</string>
     <string name="wallet_channels_title">Channels</string>
     <string name="wallet_no_channel">No active session channel. Channels without a live session settle on-chain by their node.</string>
     <string name="wallet_channel_active">Active session channel</string>

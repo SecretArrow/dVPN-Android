@@ -138,4 +138,51 @@ class SolanaRpcClientRetryTest {
 
         assertThat(client.getMintDecimals(owner)).isEqualTo(6)
     }
+
+    @Test
+    fun `get token accounts by owner parses jsonParsed amounts`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {"jsonrpc":"2.0","result":{"context":{"slot":1},"value":[
+                  {"pubkey":"Dmk9bpHKfFcbVYd6WCwpvQbwSRq7u1YMV1dgfVJRfcWk",
+                   "account":{"data":{"parsed":{"info":{
+                     "mint":"Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa",
+                     "owner":"12CJeeJKfzn852K83S2ZabJLUfAGYjWskD1eEZEUKPyD",
+                     "tokenAmount":{"amount":"695000000","decimals":6,
+                                    "uiAmountString":"695.0"}}}}}}},
+                  {"pubkey":"4Xx6Yq71wSpacVkUKDcY7Lg5gPkK7YEX17MhFyEtJv3r",
+                   "account":{"data":{"parsed":{"info":{
+                     "tokenAmount":{"amount":"1","decimals":6}}}}}}}
+                ]},"id":1}
+                """.trimIndent(),
+            ),
+        )
+
+        val accounts = client.getTokenAccountsByOwner(
+            owner = owner,
+            mint = Pubkey.fromString("Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa"),
+            tokenProgram = Pubkey.fromString("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"),
+        )
+        assertThat(accounts).hasSize(2)
+        assertThat(accounts[0].second).isEqualTo(695_000_000uL)
+        assertThat(accounts[1].second).isEqualTo(1uL)
+        // Total across accounts — what the wallet screen displays.
+        assertThat(accounts.sumOf { it.second }).isEqualTo(695_000_001uL)
+    }
+
+    @Test
+    fun `get token accounts by owner with no accounts returns empty`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"jsonrpc":"2.0","result":{"context":{"slot":1},"value":[]},"id":1}""",
+            ),
+        )
+        val accounts = client.getTokenAccountsByOwner(
+            owner = owner,
+            mint = Pubkey.fromString("Hen2LVP6KooGaXEvdSyCHWghsEY4gLLn7wix8z6zHFSa"),
+            tokenProgram = Pubkey.fromString("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"),
+        )
+        assertThat(accounts).isEmpty()
+    }
 }

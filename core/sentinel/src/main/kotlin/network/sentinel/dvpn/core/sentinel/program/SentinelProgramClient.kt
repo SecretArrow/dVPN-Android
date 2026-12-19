@@ -256,20 +256,51 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
     suspend fun solBalance(owner: Pubkey): Result<ULong> = runCatching { rpc.getBalance(owner) }
 
     /**
-     * Returns the DVPN token balance of [owner] in base units. When the owner
-     * has no associated token account yet, returns zero.
+     * One DVPN token account of the wallet: its address and raw base-unit
+     * amount. [isAta] marks the canonical associated token account (the one
+     * the channel/escrow flows use).
+     */
+    data class DvpnAccount(
+        val account: Pubkey,
+        val amountBaseUnits: ULong,
+        val isAta: Boolean,
+    )
+
+    /**
+     * Returns the DVPN token balance of [owner] in base units, summed across
+     * EVERY token account of the wallet for the mint.
+     *
+     * Why not just the ATA: on devnet, airdrop/faucet tooling frequently
+     * credits auxiliary token accounts (fresh keypairs) instead of the
+     * canonical associated token account — most circulating tDVPN lives in
+     * such accounts. Reading only the ATA reported "0 DVPN" for wallets that
+     * hold tokens; this mirrors what Solscan's token-accounts view shows.
      *
      * Amounts are raw mint base units — callers convert to whole tokens with
      * [SentinelEnvironment.decimals] (6 on Devnet), NEVER a hard-coded 10^8.
      */
-    suspend fun dvpnTokenBalance(env: SentinelEnvironment, owner: Pubkey): Result<ULong> = runCatching {
+    suspend fun dvpnTokenBalance(env: SentinelEnvironment, owner: Pubkey): Result<ULong> =
+        runCatching { dvpnAccounts(env, owner).sumOf { it.amountBaseUnits } }
+
+    /**
+     * Lists all DVPN token accounts of [owner] with per-account amounts, the
+     * ATA first. Empty list means the wallet truly holds no tDVPN.
+     */
+    suspend fun dvpnAccounts(
+        env: SentinelEnvironment,
+        owner: Pubkey,
+    ): List<DvpnAccount> {
         val ata = deriveOwnerAta(env, owner)
-        val account = rpc.getAccountInfo(ata)
-        if (account == null || account.first == null) {
-            0u
-        } else {
-            rpc.getTokenAccountBalance(ata)
-        }
+        val accounts = rpc.getTokenAccountsByOwner(
+            owner = owner,
+            mint = env.mint,
+            tokenProgram = Programs.TOKEN_2022,
+        )
+        return accounts
+            .map { (account, amount) ->
+                DvpnAccount(account = account, amountBaseUnits = amount, isAta = account == ata)
+            }
+            .sortedWith(compareByDescending<DvpnAccount> { it.isAta }.thenBy { it.amountBaseUnits })
     }
 
     /**

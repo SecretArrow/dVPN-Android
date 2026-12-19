@@ -526,6 +526,78 @@ private fun WalletViewContent(
             )
         }
 
+        // ---- DVPN token accounts breakdown ----------------------------
+        // Devnet balances often live in auxiliary token accounts, so the
+        // per-account breakdown (ATA first) is shown whenever the wallet
+        // holds tDVPN anywhere. Zero total gets an explicit empty-state hint
+        // instead of a bare "0.0000".
+        val accounts = state.dvpnAccounts
+        if (!accounts.isNullOrEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.wallet_token_accounts_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    accounts.take(6).forEach { account ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = Formats.shortKey(account.account.toBase58()) +
+                                    if (account.isAta) {
+                                        " · " + stringResource(R.string.wallet_token_account_ata)
+                                    } else {
+                                        ""
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = Formats.dvpnNumber(account.amountBaseUnits),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                    if (accounts.size > 6) {
+                        Text(
+                            text = stringResource(
+                                R.string.wallet_token_accounts_more,
+                                accounts.size - 6,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        } else if (state.dvpnBaseUnits != null && state.dvpnBaseUnits == 0uL) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.wallet_no_tokens_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = stringResource(R.string.wallet_no_tokens_text),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
         // ---- Active session channel ------------------------------------
         Text(
             text = stringResource(R.string.wallet_channels_title),

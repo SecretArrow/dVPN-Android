@@ -241,6 +241,53 @@ open class SolanaRpcClient(
     }
 
     /**
+     * Lists EVERY token account of [owner] for [mint] under [tokenProgram]
+     * (Token-2022 for the DVPN mint) with its raw amount, `(account, amount)`
+     * pairs.
+     *
+     * On devnet most tDVPN balances live in auxiliary token accounts (created
+     * by the faucet/airdrop tooling with fresh keypairs instead of the
+     * canonical ATA), so a balance reader MUST sum across ALL accounts —
+     * reading only the ATA shows zero for those wallets. This is exactly the
+     * Solscan "Token Accounts" view.
+     */
+    suspend fun getTokenAccountsByOwner(
+        owner: Pubkey,
+        mint: Pubkey,
+        tokenProgram: Pubkey,
+    ): List<Pair<Pubkey, ULong>> {
+        val response = rpcCall(
+            "getTokenAccountsByOwner",
+            buildJsonArray {
+                add(owner.toBase58().asJson())
+                add(
+                    buildJsonObject {
+                        put("mint", mint.toBase58())
+                    },
+                )
+                add(
+                    buildJsonObject {
+                        put("encoding", "jsonParsed")
+                        put("commitment", "confirmed")
+                    },
+                )
+            },
+        )
+        return response.obj("result").array("value").map { element ->
+            val entry = element.jsonObject
+            val account = Pubkey.fromString(entry.str("pubkey"))
+            val amount = entry.obj("account")
+                .obj("data")
+                .obj("parsed")
+                .obj("info")
+                .obj("tokenAmount")
+                .str("amount")
+                .toULong()
+            Pair(account, amount)
+        }
+    }
+
+    /**
      * Returns the decimals of an SPL / Token-2022 mint account, decoded from
      * its raw 82-byte layout (u64 supply, u8 decimals, u8 initialized, …).
      * Used to verify that the environment's configured decimals actually
