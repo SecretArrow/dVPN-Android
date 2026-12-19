@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sentinel dVPN</string>
+    <string name="notification_channel_tunnel_name">VPN Connection</string>
+    <string name="notification_channel_tunnel_desc">Shows while the VPN tunnel is active</string>
+    <string name="notification_channel_events_name">Session Events</string>
+    <string name="notification_channel_events_desc">Low-priority channel for session lifecycle events</string>
+    <string name="notification_channel_alerts_name">VPN Alerts</string>
+    <string name="notification_channel_alerts_desc">High-priority alerts such as escrow exhaustion or a dropped tunnel</string>
+
+    <!-- Generic actions -->
+    <string name="action_confirm">Confirm</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_close">Close</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="action_disconnect_and_connect">Disconnect &amp; connect</string>
+    <string name="action_request">Request</string>
+    <string name="action_refresh_balances">Refresh balances</string>
+    <string name="action_refresh_nodes">Refresh nodes</string>
+
+    <!-- Navigation -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_nodes">Nodes</string>
+    <string name="nav_wallet">Wallet</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Permissions (MainActivity) -->
+    <string name="vpn_permission_required">VPN permission is required</string>
+
+    <!-- Dashboard -->
+    <string name="dashboard_title">Dashboard</string>
+    <string name="dashboard_idle_title">Not connected</string>
+    <string name="dashboard_idle_pick_node">Pick a Sentinel node to start a private, pay-per-use session.</string>
+    <string name="dashboard_idle_need_wallet">Create a wallet first, then pick a node to start a session.</string>
+    <string name="dashboard_idle_reconnect">%1$s Reconnect to %2$s</string>
+    <string name="dashboard_idle_browse_nodes">Browse nodes</string>
+    <string name="dashboard_connecting_title">Connecting…</string>
+    <string name="dashboard_reconnecting">Reconnecting (attempt %1$d)…</string>
+    <string name="dashboard_connected_title">Protected</string>
+    <string name="dashboard_connected_a11y">Connection is active</string>
+    <string name="dashboard_egress_ip">Egress IP: %1$s</string>
+    <string name="dashboard_session_time">Session time: %1$s</string>
+    <string name="dashboard_owed">Owed this session: %1$s</string>
+    <string name="dashboard_escrow_remaining">Escrow remaining: %1$s</string>
+    <string name="dashboard_failed_title">Connection failed</string>
+    <string name="dashboard_disconnect_title">Disconnect?</string>
+    <string name="dashboard_disconnect_text">Your session ends and the escrowed amount settles on-chain. Traffic will flow outside the tunnel.</string>
+
+    <!-- Stats -->
+    <string name="stat_downloaded">Downloaded</string>
+    <string name="stat_uploaded">Uploaded</string>
+    <string name="stat_sol_balance">SOL balance</string>
+    <string name="stat_dvpn_balance">DVPN balance</string>
+    <string name="stat_unknown">—</string>
+
+    <!-- Banners -->
+    <string name="banner_server_unreachable_title">Server is unreachable</string>
+    <string name="banner_server_unreachable_text">The VPN tunnel is in an error state. Reconnect or pick a different node.</string>
+    <string name="banner_power_save_title">Power save mode</string>
+    <string name="banner_power_save_text">Power save mode may interrupt the VPN session.</string>
+    <string name="banner_balance_error_title">Balance error</string>
+
+    <!-- Nodes -->
+    <string name="nodes_title">Nodes</string>
+    <string name="nodes_loading">Loading Sentinel nodes…</string>
+    <string name="nodes_search_hint">Search country or URI</string>
+    <string name="nodes_sort_a11y">Sort order</string>
+    <string name="nodes_error_title">Node list error</string>
+    <string name="nodes_empty">No listed nodes found on the program.</string>
+    <string name="nodes_no_match">No nodes match your search.</string>
+    <string name="nodes_connected">Connected</string>
+    <string name="nodes_price_per_gb">%1$s DVPN / GB</string>
+    <string name="nodes_switch_title">Switch node?</string>
+    <string name="nodes_switch_text">Disconnect current session first? The active channel settles on-chain and a new one opens for the selected node.</string>
+    <string name="nodes_health_ok">Node healthy</string>
+    <string name="nodes_health_down">Node unreachable</string>
+    <string name="nodes_health_unknown">Health unknown</string>
+
+    <!-- Wallet -->
+    <string name="wallet_title">Wallet</string>
+    <string name="wallet_no_wallet_title">Create or import your wallet</string>
+    <string name="wallet_no_wallet_text">Your wallet pays for VPN sessions on Solana. The seed phrase is stored encrypted on this device only.</string>
+    <string name="wallet_create">Create wallet</string>
+    <string name="wallet_import_toggle">Import existing wallet</string>
+    <string name="wallet_import_label">Seed phrase (12 or 24 words)</string>
+    <string name="wallet_import_hint">Enter your words separated by spaces, in order.</string>
+    <string name="wallet_import_submit">Import</string>
+    <string name="wallet_mnemonic_title">Write down your seed phrase</string>
+    <string name="wallet_mnemonic_warning">Never share this phrase. Anyone with these words controls your funds. It is shown only once and cannot be recovered from the app without biometric unlock.</string>
+    <string name="wallet_mnemonic_copy">Copy all words</string>
+    <string name="wallet_mnemonic_saved_check">I\'ve saved my seed phrase in a safe place</string>
+    <string name="wallet_mnemonic_done">Done</string>
+    <string name="wallet_address_label">Address</string>
+    <string name="wallet_address_short">Short</string>
+    <string name="wallet_address_full">Full</string>
+    <string name="wallet_copy_address">Copy address</string>
+    <string name="wallet_view_explorer">View on explorer</string>
+    <string name="wallet_channels_title">Channels</string>
+    <string name="wallet_no_channel">No active session channel. Channels without a live session settle on-chain by their node.</string>
+    <string name="wallet_channel_active">Active session channel</string>
+    <string name="wallet_channel_pda">Channel:</string>
+    <string name="wallet_channel_escrow">Escrow: %1$s DVPN</string>
+    <string name="wallet_channel_redeemed">Redeemed: %1$s DVPN</string>
+    <string name="wallet_channel_close">Start channel close</string>
+    <string name="wallet_channel_settle_note">Closed channels settle on-chain by the node after the rent delay.</string>
+    <string name="wallet_lock">Lock wallet</string>
+    <string name="wallet_reveal">Reveal seed phrase</string>
+    <string name="wallet_reveal_title">Reveal seed phrase</string>
+    <string name="wallet_reveal_subtitle">Authenticate to show your 24 words</string>
+    <string name="wallet_biometric_unavailable">Biometric or device-credential unlock is required to reveal the seed phrase</string>
+    <string name="wallet_wipe">Wipe wallet</string>
+    <string name="wallet_wipe_title">Wipe wallet?</string>
+    <string name="wallet_wipe_text_1">This removes the encrypted seed phrase from this device. You need the phrase itself to restore access.</string>
+    <string name="wallet_wipe_text_2">Final confirmation: without the seed phrase, funds in this wallet are unrecoverable. Wipe anyway?</string>
+    <string name="wallet_wipe_confirm">Wipe permanently</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_env_title">Network</string>
+    <string name="settings_env_mainnet">Mainnet Beta</string>
+    <string name="settings_env_mainnet_note">Coming soon — Sentinel mainnet program not deployed yet</string>
+    <string name="settings_env_selected">Selected environment</string>
+    <string name="settings_escrow_title">Escrow deposit per channel</string>
+    <string name="settings_escrow_value">%1$s DVPN</string>
+    <string name="settings_escrow_hint">Deposited into the channel vault when a session opens; unused escrow returns when the channel closes.</string>
+    <string name="settings_dns_title">Tunnel DNS servers</string>
+    <string name="settings_dns_label">Comma-separated IPs</string>
+    <string name="settings_dns_hint">Applied to the WireGuard interface, e.g. 1.1.1.1, 8.8.8.8</string>
+    <string name="settings_dns_save">Save DNS</string>
+    <string name="settings_dns_invalid">Enter valid IPv4 or IPv6 addresses</string>
+    <string name="settings_behavior_title">Session behavior</string>
+    <string name="settings_auto_reconnect">Auto-reconnect</string>
+    <string name="settings_auto_reconnect_hint">Retry the tunnel automatically when it drops.</string>
+    <string name="settings_kill_switch">Kill switch</string>
+    <string name="settings_kill_switch_hint">Blocks all traffic if the tunnel drops, so nothing leaks in the clear.</string>
+    <string name="settings_permissions_title">Permissions</string>
+    <string name="settings_notifications">Notifications</string>
+    <string name="settings_notifications_granted">Granted — session updates are shown</string>
+    <string name="settings_notifications_denied">Denied — you won\'t see connection alerts</string>
+    <string name="settings_battery">Battery optimization</string>
+    <string name="settings_battery_exempt">Exempt — sessions survive Doze</string>
+    <string name="settings_battery_optimized">Optimized — Android may interrupt sessions</string>
+    <string name="settings_battery_allow">Allow</string>
+    <string name="settings_battery_not_now">Not now</string>
+    <string name="settings_about_title">About</string>
+    <string name="settings_version">App version</string>
+</resources>

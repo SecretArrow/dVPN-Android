@@ -1,0 +1,78 @@
+package network.sentinel.dvpn.app.settings
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.runBlocking
+import network.sentinel.dvpn.app.session.SessionOrchestrator
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * Robolectric test of [AppSettingsStore] against a real Preferences DataStore
+ * in the application's files dir.
+ */
+@RunWith(RobolectricTestRunner::class)
+class AppSettingsStoreTest {
+
+    private fun newStore(): AppSettingsStore =
+        AppSettingsStore(ApplicationProvider.getApplicationContext<Context>())
+
+    @Test
+    fun `defaults match the documented economics`() = runBlocking {
+        val store = newStore()
+        val settings = store.current()
+        assertThat(settings.escrowDepositBaseUnits).isEqualTo(2_000_000uL)
+        assertThat(settings.dnsServers).containsExactly("1.1.1.1", "8.8.8.8").inOrder()
+        assertThat(settings.autoReconnect).isTrue()
+        assertThat(settings.killSwitch).isTrue()
+        assertThat(store.batteryExemptionAsked()).isFalse()
+    }
+
+    @Test
+    fun `setters round-trip through the datastore`() = runBlocking {
+        val store = newStore()
+        store.setEscrowDepositBaseUnits(5_000_000u)
+        store.setDnsServers(listOf("9.9.9.9", " 8.8.4.4 ", "9.9.9.9"))
+        store.setAutoReconnect(false)
+        store.setKillSwitch(false)
+        store.setBatteryExemptionAsked(true)
+
+        val settings = store.current()
+        assertThat(settings.escrowDepositBaseUnits).isEqualTo(5_000_000uL)
+        // Trimmed and de-duplicated.
+        assertThat(settings.dnsServers).containsExactly("9.9.9.9", "8.8.4.4").inOrder()
+        assertThat(settings.autoReconnect).isFalse()
+        assertThat(settings.killSwitch).isFalse()
+        assertThat(store.batteryExemptionAsked()).isTrue()
+    }
+
+    @Test
+    fun `empty dns list is rejected`() = runBlocking {
+        val store = newStore()
+        val result = runCatching { store.setDnsServers(listOf("  ")) }
+        assertThat(result.isFailure).isTrue()
+    }
+
+    @Test
+    fun `zero escrow is rejected`() = runBlocking {
+        val store = newStore()
+        val result = runCatching { store.setEscrowDepositBaseUnits(0u) }
+        assertThat(result.isFailure).isTrue()
+    }
+
+    @Test
+    fun `writes are visible to later reads`() = runBlocking {
+        val store = newStore()
+        store.setEscrowDepositBaseUnits(7_777_777u)
+        assertThat(store.current().escrowDepositBaseUnits).isEqualTo(7_777_777uL)
+    }
+
+    @Test
+    fun `orchestrator default constant stays aligned with settings default`() {
+        // 0.02 DVPN == 2_000_000 base units in both places.
+        assertThat(SessionOrchestrator.ESCROW_DEFAULT_BASE_UNITS.toLong())
+            .isEqualTo(DEFAULT_ESCROW_BASE_UNITS.toLong())
+    }
+}
