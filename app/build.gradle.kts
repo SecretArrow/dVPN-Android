@@ -176,6 +176,11 @@ dependencies {
     testImplementation(libs.coroutines.test)
     testImplementation(libs.turbine)
     testImplementation(libs.robolectric)
+    // Robolectric's runtime "android-all" fetch hits Maven Central directly
+    // and dies on transient 429s in CI; pinning the jar as a dependency lets
+    // Gradle download it once (cached, retried) instead. Version matches
+    // robolectric.properties sdk=34 (Android 14).
+    testRuntimeOnly(libs.robolectric.android.all)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.androidx.test.rules)
     testImplementation(libs.hilt.android)
