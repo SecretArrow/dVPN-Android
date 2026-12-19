@@ -38,56 +38,39 @@ Settings → Secrets and variables → Actions:
 | `KEY_PASSWORD` | the key password (usually same as keystore password) |
 
 The release workflow (`.github/workflows/release.yml`) decodes `KEYSTORE_BASE64`
-to a file on the runner and — once the build file consumes the properties
-below — passes everything to Gradle via `-P` properties. When the secret is
-absent it emits a `::notice::` and continues with the debug-key fallback so
-the pipeline never breaks.
+to a file on the ephemeral runner and exports it to Gradle purely through
+environment variables — never command-line arguments, so secrets cannot leak
+into process listings or the Gradle build scan:
 
-## 4. Recommended `signingConfig` snippet
+```
+SIGN_KEYSTORE_PATH=/home/runner/work/_temp/keystore.jks
+SIGN_KEYSTORE_PASSWORD=***   (secret KEYSTORE_PASSWORD)
+SIGN_KEY_ALIAS=***           (secret KEY_ALIAS)
+SIGN_KEY_PASSWORD=***        (secret KEY_PASSWORD)
+```
 
-Add to `app/build.gradle.kts` (inside `android { ... }`); it reads optional
-Gradle properties and falls back to the debug key when they are absent:
+## 4. Signing configuration (as shipped)
+
+`app/build.gradle.kts` reads those variables inside
+`signingConfigs.create("release")` and switches the release build type to it
+only when all four are present; local builds without the variables fall back
+to the debug key so `assembleRelease` keeps working:
 
 ```kotlin
-val signKeystorePath: String? by project
-val signKeystorePassword: String? by project
-val signKeyAlias: String? by project
-val signKeyPassword: String? by project
-
 signingConfigs {
     create("release") {
-        if (signKeystorePath != null) {
-            storeFile = rootProject.file(signKeystorePath!!)
-            storePassword = signKeystorePassword
-            keyAlias = signKeyAlias
-            keyPassword = signKeyPassword
-        }
+        val ksPath = System.getenv("SIGN_KEYSTORE_PATH")
+        // ... read the four SIGN_* variables, only assign when all present
     }
 }
-
 buildTypes {
     release {
-        // ... existing R8/shrink config ...
-        signingConfig = if (signKeystorePath != null)
+        signingConfig = if (System.getenv("SIGN_KEYSTORE_PATH") != null)
             signingConfigs.getByName("release")
         else signingConfigs.getByName("debug")
     }
 }
 ```
 
-The CI already passes `-PsignKeystorePath=... -PsignKeystorePassword=...
--PsignKeyAlias=... -PsignKeyPassword=...` when the secrets exist, so adopting
-this snippet is the only change needed. (Local builds pass no properties and
-keep the debug fallback.)
-
-## 5. Security rationale
-
-- **Never commit the keystore** or a `keystore.properties` file; the repo's
-  CI validator (`scripts/ci_validate.sh`) fails on private-key material and
-  `.gitignore` excludes `*.jks`.
-- **CI-only decode**: the base64 secret only ever exists in the GitHub Actions
-  environment, decrypted to `$RUNNER_TEMP` on the ephemeral runner, and is
-  deleted with the runner.
-- **Debug fallback is explicit**: artifacts produced without the secrets are
-  clearly labeled `unsigned-debugkey` in the release notes, so nobody
-  mistakes them for properly signed uploads.
+The release job additionally runs `apksigner verify --print-certs` on every
+produced APK and fails the workflow if any artifact lacks a valid signature.

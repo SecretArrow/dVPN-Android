@@ -18,6 +18,73 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "network.sentinel.dvpn.app.HiltTestRunner"
+
+        // Per-ABI APKs for the release publish (universal fallback keeps
+        // `assembleRelease` and connected tests working without a filter).
+        ndk {
+            // No NDK code in this app; splits are driven by the WireGuard
+            // tunnel AAR's bundled JNI libraries.
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
+    // Release versionCode offsets per ABI so Play-style stores never collide:
+    // universal=1, armeabi-v7a=2, arm64-v8a=3, x86=4, x86_64=5.
+    applicationVariants.all {
+        outputs.all {
+            val abi = (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl)
+                .filters.firstOrNull { it.filterType == "ABI" }?.identifier
+            val abiOffset = when (abi) {
+                "armeabi-v7a" -> 1_000_000
+                "arm64-v8a" -> 2_000_000
+                "x86" -> 3_000_000
+                "x86_64" -> 4_000_000
+                else -> 0 // universal
+            }
+            versionCodeOverride = (versionCode ?: 1) + abiOffset
+
+            // CI passes -PversionName=<tag without v> on release builds; the
+            // exact published file name is composed by the release workflow.
+            val vn = project.findProperty("versionName") as String?
+            if (!vn.isNullOrBlank()) {
+                versionNameOverride = vn
+            }
+
+            // Deterministic output names: dVPN-Android_<version>_<abi>.apk
+            // (the workflow renames on upload; this keeps local builds tidy).
+            outputFileName = when (abi) {
+                null -> "dVPN-Android_${versionName}.apk"
+                else -> "dVPN-Android_${versionName}_$abi.apk"
+            }
+        }
+    }
+
+    signingConfigs {
+        // Release signing comes exclusively from environment variables set
+        // by CI (decoded from GitHub Secrets). Nothing secret is ever read
+        // from — or written to — the repository. When the variables are
+        // absent (local dev), release builds fall back to the debug key so
+        // `assembleRelease` keeps working.
+        create("release") {
+            val ksPath = System.getenv("SIGN_KEYSTORE_PATH")
+            val ksPassword = System.getenv("SIGN_KEYSTORE_PASSWORD")
+            val keyAlias = System.getenv("SIGN_KEY_ALIAS")
+            val keyPassword = System.getenv("SIGN_KEY_PASSWORD")
+            if (ksPath != null && ksPassword != null && keyAlias != null && keyPassword != null) {
+                storeFile = file(ksPath)
+                storePassword = ksPassword
+                this.keyAlias = keyAlias
+                this.keyPassword = keyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -31,10 +98,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Release signing is configured in CI via injected keystore;
-            // local builds fall back to the debug key so `assembleRelease`
-            // remains possible without the private signing key.
-            signingConfig = signingConfigs.getByName("debug")
+            // Sign with the CI keystore when present; otherwise keep local
+            // debug-key builds possible (clearly an unsigned-grade build).
+            signingConfig = if (System.getenv("SIGN_KEYSTORE_PATH") != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

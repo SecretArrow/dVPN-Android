@@ -29,6 +29,8 @@
 
     <!-- Permissions (MainActivity) -->
     <string name="vpn_permission_required">VPN permission is required</string>
+    <string name="vpn_permission_required_title">VPN permission required</string>
+    <string name="vpn_permission_required_text">Android needs your consent before dVPN can create the tunnel. Tap Retry to open the consent dialog again, or Close to stay disconnected.</string>
 
     <!-- Dashboard -->
     <string name="dashboard_title">Dashboard</string>

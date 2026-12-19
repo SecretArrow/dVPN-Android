@@ -11,22 +11,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.launch
 import network.sentinel.dvpn.app.navigation.DvpnApp
 import network.sentinel.dvpn.app.system.NotificationPermissionHelper
 import network.sentinel.dvpn.app.ui.theme.DvpnTheme
@@ -44,15 +41,16 @@ import javax.inject.Inject
  *     connect request from the UI is routed through [connectGate], which
  *     checks [VpnTunnel.isVpnPrepared] first; when consent is missing the
  *     system dialog is launched, the tapped node is remembered, and the
- *     connect resumes automatically on grant. Cancelling the dialog shows
- *     the "VPN permission is required" snackbar.
+ *     connect resumes automatically on grant. Cancelling the dialog shows a
+ *     native [AlertDialog] explaining that VPN permission is required (no
+ *     snackbars or transient popups anywhere in the app).
  *
  *  2. **POST_NOTIFICATIONS** (API 33+) — requested once on first launch of
  *     the activity, guarded by a [rememberSaveable] flag so rotation never
  *     re-prompts; Android itself suppresses the dialog after two denials.
  *
  * The [DvpnApp] scaffold (bottom navigation + NavHost) is nested inside the
- * activity-level scaffold so permission snackbars float above every tab.
+ * activity-level box so the permission dialog floats above every tab.
  */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -77,20 +75,18 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Activity-scoped Compose root: snackbar host, VPN consent launcher, the
- * one-shot notification permission request, and the [DvpnApp] nav host.
+ * Activity-scoped Compose root: VPN consent launcher with its
+ * permission-required dialog, the one-shot notification permission request,
+ * and the [DvpnApp] nav host.
  */
 @Composable
 private fun MainActivityContent(
     mainViewModel: MainViewModel,
     vpnTunnel: VpnTunnel,
 ) {
-    val context = LocalContext.current
-    val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-
     // Node awaiting VPN consent; connect resumes automatically on grant.
     var pendingConnectNode by remember { mutableStateOf<NodeInfo?>(null) }
+    var showVpnPermissionDialog by remember { mutableStateOf(false) }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -99,9 +95,7 @@ private fun MainActivityContent(
         pendingConnectNode = null
         when (result.resultCode) {
             Activity.RESULT_OK -> node?.let(mainViewModel::connect)
-            else -> scope.launch {
-                snackbarHostState.showSnackbar(context.getString(R.string.vpn_permission_required))
-            }
+            else -> showVpnPermissionDialog = true
         }
     }
 
@@ -110,11 +104,11 @@ private fun MainActivityContent(
      * consent dialog when needed, then hands the node to the session.
      */
     val connectGate: (NodeInfo) -> Unit = { node ->
-        if (vpnTunnel.isVpnPrepared(context)) {
+        if (vpnTunnel.isVpnPrepared(androidx.compose.ui.platform.LocalContext.current)) {
             mainViewModel.connect(node)
         } else {
             pendingConnectNode = node
-            vpnTunnel.vpnPermissionIntent(context)?.let { intent ->
+            vpnTunnel.vpnPermissionIntent(androidx.compose.ui.platform.LocalContext.current)?.let { intent ->
                 vpnPermissionLauncher.launch(intent)
             }
         }
@@ -129,21 +123,54 @@ private fun MainActivityContent(
     LaunchedEffect(notificationsAsked) {
         if (!notificationsAsked &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !NotificationPermissionHelper.isGranted(context)
+            !NotificationPermissionHelper.isGranted(androidx.compose.ui.platform.LocalContext.current)
         ) {
             notificationsAsked = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-    ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
-            DvpnApp(
-                mainViewModel = mainViewModel,
-                onConnectNode = connectGate,
+    Box {
+        DvpnApp(
+            mainViewModel = mainViewModel,
+            onConnectNode = connectGate,
+        )
+
+        if (showVpnPermissionDialog) {
+            VpnPermissionRequiredDialog(
+                onDismiss = { showVpnPermissionDialog = false },
+                onRetry = {
+                    showVpnPermissionDialog = false
+                    pendingConnectNode?.let { node -> connectGate(node) }
+                },
             )
         }
     }
+}
+
+/**
+ * Native dialog shown when the user cancels the system VPN consent dialog.
+ * Offers retry (re-launches the consent dialog for the remembered node) and
+ * dismiss; the dashboard keeps showing the disconnected state meanwhile.
+ */
+@Composable
+private fun VpnPermissionRequiredDialog(
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.vpn_permission_required_title)) },
+        text = { Text(stringResource(R.string.vpn_permission_required_text)) },
+        confirmButton = {
+            TextButton(onClick = onRetry) {
+                Text(stringResource(R.string.action_retry))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
+            }
+        },
+    )
 }

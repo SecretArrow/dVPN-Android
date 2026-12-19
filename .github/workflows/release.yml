@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       versionName:
-        description: "Version name for the APK file name (e.g. 0.2.0)"
+        description: "Version name for the APK file names (e.g. 1.0.0)"
         required: false
         default: ""
   push:
@@ -14,9 +14,13 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
-    name: Build & publish release APK
+    name: Build, sign & publish ABI-split APKs
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -35,110 +39,115 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       # ------------------------------------------------------------------
-      # Signing keystore.
-      #
-      # app/build.gradle.kts currently pins the release signingConfig to
-      # the debug key (so local `assembleRelease` works without the
-      # private key). When KEYSTORE_BASE64 is configured the keystore is
-      # decoded and passed to Gradle via -PsignKeystorePath=... etc. so
-      # that a future environment-based signingConfig (see
-      # docs/RELEASE_SIGNING.md) can consume it without any further CI
-      # changes. The decoded keystore stays on the ephemeral runner only.
+      # Signing keystore — decoded from GitHub Secrets to the ephemeral
+      # runner only. The app module reads it purely through environment
+      # variables (SIGN_*); nothing secret ever appears in source, logs
+      # (Gradle is run without --info/--debug) or build artifacts.
       # ------------------------------------------------------------------
       - name: Decode signing keystore
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "Decoding KEYSTORE_BASE64 to keystore.jks..."
+          set -euo pipefail
           echo -n "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/keystore.jks"
           if [ ! -s "$RUNNER_TEMP/keystore.jks" ]; then
             echo "::error::KEYSTORE_BASE64 decoded to an empty file"
             exit 1
           fi
-          echo "SIGN_KEYSTORE_PATH=$RUNNER_TEMP/keystore.jks" >> "$GITHUB_ENV"
-          echo "SIGNING_MODE=ci-keystore" >> "$GITHUB_ENV"
+          {
+            echo "SIGN_KEYSTORE_PATH=$RUNNER_TEMP/keystore.jks"
+            echo "SIGN_KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}"
+            echo "SIGN_KEY_ALIAS=${{ secrets.KEY_ALIAS }}"
+            echo "SIGN_KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}"
+          } >> "$GITHUB_ENV"
+          echo "Keystore decoded ($(stat -c%s "$RUNNER_TEMP/keystore.jks") bytes, sha256 $(sha256sum "$RUNNER_TEMP/keystore.jks" | cut -c1-12)…)"
 
-      - name: No signing keystore configured - using debug-key fallback
-        if: ${{ secrets.KEYSTORE_BASE64 == '' }}
+      - name: Resolve release version
+        id: version
         run: |
-          echo "::notice::KEYSTORE_BASE64 secret is not set; the release APK will be signed with the debug key (unsigned-debugkey). See docs/RELEASE_SIGNING.md to configure CI signing."
-          echo "SIGNING_MODE=unsigned-debugkey" >> "$GITHUB_ENV"
-
-      - name: Assemble release APK
-        run: |
-          GRADLE_ARGS=""
-          if [ -n "${SIGN_KEYSTORE_PATH:-}" ]; then
-            GRADLE_ARGS="-PsignKeystorePath=$SIGN_KEYSTORE_PATH -PsignKeystorePassword=$KEYSTORE_PASSWORD -PsignKeyAlias=$KEY_ALIAS -PsignKeyPassword=$KEY_PASSWORD"
-          fi
-          ./gradlew :app:assembleRelease --stacktrace $GRADLE_ARGS
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-
-      - name: Name the APK and derive release tag
-        run: |
-          # Version: tag name on tag pushes, else the dispatch input, else dev.
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
+            RELEASE_TAG="$GITHUB_REF_NAME"
           else
             VERSION="${{ inputs.versionName }}"
+            if [ -n "$VERSION" ]; then RELEASE_TAG="v$VERSION"; else RELEASE_TAG=""; fi
           fi
-          if [ -z "$VERSION" ]; then
-            VERSION="dev"
-          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${VERSION:-<unset>}, tag: ${RELEASE_TAG:-<unset>}"
 
-          # Release tag: existing tag on tag pushes; v<version> when the
-          # dispatch input is given; build-<sha> as a collision-free
-          # fallback for dispatch runs without a version.
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            RELEASE_TAG="${GITHUB_REF_NAME}"
-          elif [ "${{ inputs.versionName }}" != "" ]; then
-            RELEASE_TAG="v${{ inputs.versionName }}"
-          else
-            RELEASE_TAG="build-${GITHUB_SHA::7}"
+      - name: Assemble signed ABI-split release APKs
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ARGS=(:app:assembleRelease --stacktrace --no-daemon)
+          if [ -n "$VERSION" ]; then
+            ARGS+=("-PversionName=$VERSION")
           fi
+          ./gradlew "${ARGS[@]}"
 
+      - name: Verify signatures and compose exact file names
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
           APK_DIR="app/build/outputs/apk/release"
-          APK_IN="$(ls "$APK_DIR"/*.apk | head -n1)"
-          APK_OUT="dvpn-android-${VERSION}.apk"
-          mv "$APK_IN" "$APK_OUT"
+          VERSION="${VERSION:-0.1.0}"
+          OUT_DIR="$RUNNER_TEMP/apks"
+          mkdir -p "$OUT_DIR"
 
-          echo "APK_OUT=$APK_OUT" >> "$GITHUB_ENV"
-          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          # ABI split outputs follow <app>-<abi>-release.apk plus the
+          # universal <app>-release.apk (see splits.abi in app/build.gradle.kts).
+          shopt -s nullglob
+          for apk in "$APK_DIR"/*-release.apk "$APK_DIR"/*-release-unsigned.apk; do
+            [ -f "$apk" ] || continue
+            base="$(basename "$apk")"
+            case "$base" in
+              *-arm64-v8a-*)   abi="arm64-v8a" ;;
+              *-armeabi-v7a-*) abi="armeabi-v7a" ;;
+              *-x86_64-*)      abi="x86_64" ;;
+              *-x86-*)         abi="x86" ;;
+              *)               abi="universal" ;;
+            esac
+            out="dVPN-Android_${VERSION}_${abi}.apk"
+            cp "$apk" "$OUT_DIR/$out"
+          done
+
+          # Every published APK must carry a real signature (v1/v2).
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs \
+            "$OUT_DIR"/dVPN-Android_${VERSION}_*.apk | grep -m1 "Signer .* certificate DN" \
+            || { echo "::error::APK signature verification failed"; exit 1; }
+
+          ls -la "$OUT_DIR"
+          echo "APK_DIR=$OUT_DIR" >> "$GITHUB_ENV"
 
       - name: Generate release notes from commits
         run: |
           PREV_TAG="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
-          if [ -z "$PREV_TAG" ]; then
-            RANGE="HEAD"
-          else
-            RANGE="${PREV_TAG}..HEAD"
-          fi
+          if [ -z "$PREV_TAG" ]; then RANGE="HEAD"; else RANGE="${PREV_TAG}..HEAD"; fi
           {
             echo "## What's changed"
             echo
             git log --oneline "$RANGE"
             echo
             echo "---"
-            echo "*Signing: ${SIGNING_MODE}* — see [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md) for how to verify or configure release signing."
+            echo "**Signed release APKs per ABI** (filename: \`dVPN-Android_<version>_<abi>.apk\`)."
           } > notes.md
           cat notes.md
 
-      - name: Upload APK as workflow artifact
+      - name: Upload APKs as workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.APK_OUT }}
-          path: ${{ env.APK_OUT }}
+          name: signed-apks
+          path: ${{ env.APK_DIR }}/*.apk
           retention-days: 30
 
       - name: Create GitHub release
+        if: ${{ steps.version.outputs.tag != '' }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: dVPN-Android ${{ env.RELEASE_VERSION }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: dVPN-Android ${{ steps.version.outputs.version }}
           body_path: notes.md
-          prerelease: ${{ github.event_name != 'push' }}
-          files: ${{ env.APK_OUT }}
+          files: ${{ env.APK_DIR }}/*.apk
