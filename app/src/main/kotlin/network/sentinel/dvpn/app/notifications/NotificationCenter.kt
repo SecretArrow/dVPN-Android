@@ -156,6 +156,14 @@ class NotificationCenter @Inject constructor(
     // Internals
     // ------------------------------------------------------------------
 
+    /**
+     * Posts an event/alert notification. Safe on every API level:
+     * [canPostNotifications] returns true below API 33 (no runtime
+     * permission exists) and reflects POST_NOTIFICATIONS on 33+, so the
+     * notify() call below is always permitted; the runCatching guard is a
+     * belt-and-braces fallback for OEM quirks.
+     */
+    @android.annotation.SuppressLint("MissingPermission")
     private fun post(channelId: String, title: String, text: String) {
         if (!canPostNotifications()) return
         val notification = baseBuilder(channelId, title, text).build()
