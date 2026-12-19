@@ -39,3 +39,7 @@
 # crash-report readability of wallet/signing code paths.
 -keepnames class network.sentinel.dvpn.core.solana.crypto.** { *; }
 -keepnames class network.sentinel.dvpn.core.wallet.** { *; }
+
+# --- Tink (security-crypto) references compile-only error-prone annotations
+# that are not on the runtime classpath; they carry no bytecode semantics.
+-dontwarn com.google.errorprone.annotations.**

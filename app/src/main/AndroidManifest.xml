@@ -28,6 +28,18 @@
         android:theme="@style/Theme.DVPN"
         tools:targetApi="34">
 
+        <!-- Single-activity host for the whole Compose UI -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <!-- VPN tunnel foreground service (implementation in :core:vpn) -->
         <service
             android:name="network.sentinel.dvpn.core.vpn.DvpnVpnService"
