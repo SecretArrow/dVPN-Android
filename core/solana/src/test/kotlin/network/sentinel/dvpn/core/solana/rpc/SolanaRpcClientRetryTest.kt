@@ -60,7 +60,7 @@ class SolanaRpcClientRetryTest {
     fun `recovers from json-rpc level 429`() = runTest {
         server.enqueue(
             MockResponse().setBody(
-                """{"jsonrpc":"2.0","error":{"code":429,"message":"Too many requests"}},"id":1}""",
+                """{"jsonrpc":"2.0","error":{"code":429,"message":"Too many requests"},"id":1}""",
             ),
         )
         server.enqueue(
@@ -77,7 +77,7 @@ class SolanaRpcClientRetryTest {
     fun `recovers from json-rpc -32005 node behind`() = runTest {
         server.enqueue(
             MockResponse().setBody(
-                """{"jsonrpc":"2.0","error":{"code":-32005,"message":"Node is behind"}},"id":1}""",
+                """{"jsonrpc":"2.0","error":{"code":-32005,"message":"Node is behind"},"id":1}""",
             ),
         )
         server.enqueue(
@@ -94,7 +94,7 @@ class SolanaRpcClientRetryTest {
     fun `non-retryable json-rpc error surfaces immediately`() = runTest {
         server.enqueue(
             MockResponse().setBody(
-                """{"jsonrpc":"2.0","error":{"code":-32002,"message":"nope"}},"id":1}""",
+                """{"jsonrpc":"2.0","error":{"code":-32002,"message":"nope"},"id":1}""",
             ),
         )
 

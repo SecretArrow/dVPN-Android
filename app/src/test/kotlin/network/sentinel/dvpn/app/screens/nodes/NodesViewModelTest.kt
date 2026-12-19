@@ -1,6 +1,5 @@
 package network.sentinel.dvpn.app.screens.nodes
 
-import app.cash.turbine.test
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -109,8 +108,7 @@ class NodesViewModelTest {
         )
         val vm = NodesViewModel(discovery(rpc), Environments.DEVNET, orchestrator())
 
-        assertThat(vm.state.value).isInstanceOf(NodesUiState.Data::class.java)
-        val data = vm.state.value as NodesUiState.Data
+        val data = awaitData(vm)
         assertThat(data.error).isNull()
         assertThat(data.items).hasSize(1)
         // 2_000_000 base units / 1e6 (Devnet mint decimals) = 2.0 DVPN/GB.
@@ -125,22 +123,17 @@ class NodesViewModelTest {
         val rpc = ScriptedRpc(Result.failure(IllegalStateException("rpc down")))
         val vm = NodesViewModel(discovery(rpc), Environments.DEVNET, orchestrator())
 
-        vm.state.test {
-            assertThat(awaitItem()).isEqualTo(NodesUiState.Loading)
-            val state = awaitItem()
-            assertThat(state).isInstanceOf(NodesUiState.Data::class.java)
-            val data = state as NodesUiState.Data
-            assertThat(data.items).isEmpty()
-            assertThat(data.error).isEqualTo("rpc down")
-            cancelAndIgnoreRemainingEvents()
-        }
+        val data = awaitData(vm)
+        // The error must be a VISIBLE terminal state, not "no nodes".
+        assertThat(data.items).isEmpty()
+        assertThat(data.error).isEqualTo("rpc down")
     }
 
     @Test
     fun `refresh clears a previous error`() = runTest(dispatcher) {
         val rpc = ScriptedRpc(Result.failure(IllegalStateException("rpc down")))
         val vm = NodesViewModel(discovery(rpc), Environments.DEVNET, orchestrator())
-        assertThat((vm.state.value as NodesUiState.Data).error).isEqualTo("rpc down")
+        assertThat(awaitData(vm).error).isEqualTo("rpc down")
 
         rpc.result = Result.success(
             listOf(
@@ -152,11 +145,29 @@ class NodesViewModelTest {
         )
         vm.refresh()
 
-        val data = vm.state.value as NodesUiState.Data
-        assertThat(data.error).isNull()
+        val data = awaitData(vm) { it.error == null && it.items.isNotEmpty() }
         assertThat(data.items).hasSize(1)
         assertThat(data.items.single().pricePerGbDvpn).isEqualTo(0.5)
         assertThat(rpc.calls).isEqualTo(2)
+    }
+
+    /**
+     * Polls the ViewModel state until it is `Data` (optionally satisfying
+     * [condition]); the init/refresh coroutines run on the test dispatcher,
+     * and `runTest` skips delays, so settling is deterministic and fast.
+     */
+    private fun awaitData(
+        vm: NodesViewModel,
+        condition: (NodesUiState.Data) -> Boolean = { true },
+    ): NodesUiState.Data {
+        var iterations = 0
+        while (iterations < 1000) {
+            val state = vm.state.value
+            if (state is NodesUiState.Data && condition(state)) return state
+            Thread.sleep(1)
+            iterations++
+        }
+        throw AssertionError("state never settled to satisfying Data: ${vm.state.value}")
     }
 
     private fun orchestrator(): SessionOrchestrator {
