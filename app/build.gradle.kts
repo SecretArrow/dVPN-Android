@@ -37,11 +37,11 @@ android {
     }
 
     // Release versionCode offsets per ABI so Play-style stores never collide:
-    // universal=1, armeabi-v7a=2, arm64-v8a=3, x86=4, x86_64=5.
+    // universal=base, armeabi-v7a=+1M, arm64-v8a=+2M, x86=+3M, x86_64=+4M.
     applicationVariants.all {
         outputs.all {
-            val abi = (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl)
-                .filters.firstOrNull { it.filterType == "ABI" }?.identifier
+            val output = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            val abi = output.filters.firstOrNull { it.filterType == "ABI" }?.identifier
             val abiOffset = when (abi) {
                 "armeabi-v7a" -> 1_000_000
                 "arm64-v8a" -> 2_000_000
@@ -49,20 +49,20 @@ android {
                 "x86_64" -> 4_000_000
                 else -> 0 // universal
             }
-            versionCodeOverride = (versionCode ?: 1) + abiOffset
+            output.versionCodeOverride = versionCode + abiOffset
 
             // CI passes -PversionName=<tag without v> on release builds; the
             // exact published file name is composed by the release workflow.
             val vn = project.findProperty("versionName") as String?
             if (!vn.isNullOrBlank()) {
-                versionNameOverride = vn
+                output.versionNameOverride = vn
             }
 
             // Deterministic output names: dVPN-Android_<version>_<abi>.apk
             // (the workflow renames on upload; this keeps local builds tidy).
-            outputFileName = when (abi) {
-                null -> "dVPN-Android_${versionName}.apk"
-                else -> "dVPN-Android_${versionName}_$abi.apk"
+            output.outputFileName = when (abi) {
+                null -> "dVPN-Android_${output.versionNameOverride ?: versionName}.apk"
+                else -> "dVPN-Android_${output.versionNameOverride ?: versionName}_$abi.apk"
             }
         }
     }
