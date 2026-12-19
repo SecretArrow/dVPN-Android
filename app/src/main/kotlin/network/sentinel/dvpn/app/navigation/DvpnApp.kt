@@ -65,8 +65,9 @@ fun DvpnApp(
         bottomBar = {
             NavigationBar {
                 topLevelDestinations.forEach { destination ->
+                    // hasRoute needs the KClass; navigate needs the instance.
                     val selected = currentDestination?.hierarchy?.any {
-                        it.hasRoute(destination.route)
+                        it.hasRoute(destination.route::class)
                     } == true
                     NavigationBarItem(
                         selected = selected,
