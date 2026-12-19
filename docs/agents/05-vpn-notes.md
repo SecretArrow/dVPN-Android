@@ -52,14 +52,34 @@ The special-use FGS type + property are the API 34+ contract (the service code p
   (node PDA, session id, channel PDA, start millis, peer public key, endpoint,
   addresses, MTU). **Never persists the interface private key.**
 
-## 3. Kill-switch semantics
+## 3. Kill-switch & Wi-Fi/cellular roaming semantics
 
-One `ConnectivityManager.registerNetworkCallback` (NET_CAPABILITY_INTERNET),
-registered once on first successful `start`. On `onLost` while CONNECTED: state →
-ERROR, `lastError = "Underlying network lost"`, stats cleared, WireGuard set DOWN
-(best-effort). allowed-ips `0.0.0.0/0` + `::/0` means there is no route around the
-tunnel while it is up. `onRevoke` forces ERROR with "VPN permission revoked".
-Reconnect policy is deliberately left to the app orchestrator.
+One `ConnectivityManager.registerDefaultNetworkCallback`, registered once on
+first successful `start` and unregistered on `stop`. A DEFAULT-network
+callback tracks the single network the system routes through — unlike the
+earlier broad `registerNetworkCallback(NET_CAPABILITY_INTERNET)`, which fired
+`onLost` for every qualifying network and killed a healthy tunnel whenever
+Wi-Fi dropped even though cellular kept routing.
+
+Events are fed through `DefaultNetworkTracker` (pure logic, unit-tested):
+- **Default switched to a different network while CONNECTED** (Wi-Fi ↔
+  cellular): REBIND. The wg-go UDP socket was `protect()`ed against the OLD
+  interface; after the system moves the default route the handshake keeps
+  going out the dead interface and the tunnel silently stops carrying
+  traffic. Re-establishing the tunnel (DOWN → UP with the same config) makes
+  GoBackend re-run `establish()` + `protect()` against the NEW network.
+  Serialized via `rebindJob`; the backend's transient DOWN does not surface
+  as DISCONNECTED while a rebind is in flight.
+- **Default lost with no usable replacement** (airplane mode, dead zone —
+  `activeNetwork` lacks INTERNET/VALIDATED): FAIL. State → ERROR,
+  `lastError = "underlying network lost"`, stats cleared, WireGuard set DOWN
+  (best-effort). allowed-ips `0.0.0.0/0` + `::/0` means there is no route
+  around the tunnel while it is up.
+- **Default lost but a replacement exists** (mid-handoff): NONE — the
+  replacement's `onAvailable` follows immediately and drives the REBIND.
+
+`onRevoke` forces ERROR with "VPN permission revoked". Reconnect policy is
+deliberately left to the app orchestrator.
 
 ## 4. Stats polling design
 

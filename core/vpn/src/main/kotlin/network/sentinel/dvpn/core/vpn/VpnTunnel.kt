@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import androidx.core.content.ContextCompat
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
@@ -110,9 +109,16 @@ data class WgTunnelConfig(
  * - The userspace backend ([GoBackend]) is created lazily around the live
  *   [DvpnVpnService] instance; if the service is restarted (process death, revocation)
  *   a new backend is bound automatically on the next [start].
- * - A default-network callback implements the kill-switch: when the underlying
- *   network disappears while CONNECTED, the tunnel is dropped to ERROR and WireGuard
- *   is set DOWN so no packet can leak outside the tunnel routes.
+ * - A DEFAULT-network callback (one network at a time) drives both the
+ *   kill-switch and Wi-Fi/cellular roaming: when the default route moves to a
+ *   different physical network while CONNECTED, the tunnel is re-established so
+ *   `establish()` + `protect()` re-bind wg-go's UDP socket to the new network —
+ *   without this the handshake silently dies after the switch. Only when no
+ *   usable network remains is the tunnel dropped to ERROR (kill-switch) so no
+ *   packet can leak outside the tunnel routes. The earlier broad
+ *   `registerNetworkCallback` killed the tunnel whenever ANY network (e.g.
+ *   Wi-Fi) was lost, even though cellular kept routing — that made the VPN
+ *   unusable on Wi-Fi handoffs.
  * - The WireGuard interface private key never leaves this class's memory.
  */
 @Singleton
@@ -144,26 +150,108 @@ class VpnTunnel @Inject constructor(
     @Volatile private var backendService: DvpnVpnService? = null
     @Volatile private var startedAtMillis: Long = 0L
     @Volatile private var statsJob: Job? = null
+    @Volatile private var rebindJob: Job? = null
     private val activeConfigRef = AtomicReference<WgTunnelConfig?>(null)
     @Volatile private var networkCallbackRegistered = false
+
+    /**
+     * Decides what to do when the default network changes; see
+     * [NetworkEventDecision]. `null` until the callback first fires.
+     */
+    private val networkTracker = DefaultNetworkTracker(
+        isSameNetwork = { a, b -> a == b },
+        hasUsableDefault = { activeNetworkHasInternet() },
+    )
+
+    /**
+     * Default-network callback (one network at a time, the one the system
+     * routes through). Replaces the earlier broad `registerNetworkCallback`
+     * approach, which fired `onLost` for EVERY qualifying network: losing
+     * Wi-Fi while cellular kept running killed a perfectly healthy tunnel.
+     */
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            Timber.i("Underlying network available again (%s)", network)
+            val decision = networkTracker.onDefaultAvailable(
+                network,
+                tunnelUp = _state.value == TunnelState.CONNECTED,
+            )
+            when (decision) {
+                NetworkEventDecision.NONE -> Unit
+                NetworkEventDecision.REBIND -> rebindTunnel("default network changed")
+                NetworkEventDecision.FAIL -> killTunnel("underlying network lost")
+            }
         }
 
         override fun onLost(network: Network) {
-            if (_state.value == TunnelState.CONNECTED) {
-                Timber.w("Underlying network lost while CONNECTED — killing tunnel")
-                _lastError.value = "Underlying network lost"
-                _state.value = TunnelState.ERROR
-                _stats.value = null
+            when (networkTracker.onDefaultLost(network)) {
+                NetworkEventDecision.FAIL -> killTunnel("underlying network lost")
+                else -> Unit
+            }
+        }
+    }
+
+    /** True when the system's active network still has internet. */
+    private fun activeNetworkHasInternet(): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    /**
+     * Kill-switch: drop the tunnel to ERROR and set WireGuard DOWN so no
+     * packet can leak outside the tunnel routes.
+     */
+    private fun killTunnel(reason: String) {
+        if (_state.value != TunnelState.CONNECTED) return
+        Timber.w("Killing tunnel: %s", reason)
+        _lastError.value = reason
+        _state.value = TunnelState.ERROR
+        _stats.value = null
+        val backend = currentBackend
+        val tunnel = currentTunnel
+        if (backend != null && tunnel != null) {
+            scope.launch {
+                runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
+            }
+        }
+    }
+
+    /**
+     * Re-establishes the tunnel because the system moved the default route
+     * to a different physical network (Wi-Fi <-> cellular). The wg-go UDP
+     * socket was protected against the OLD network's interface; without a
+     * restart the handshake keeps going out the dead interface and the
+     * tunnel silently stops carrying traffic.
+     *
+     * Serialized through [rebindJob] so overlapping network events during a
+     * rapid Wi-Fi/cellular flap produce at most one restart at a time; the
+     * still-active config is re-applied, so the WireGuard peer is unchanged.
+     */
+    private fun rebindTunnel(reason: String) {
+        if (_state.value != TunnelState.CONNECTED) return
+        if (rebindJob?.isActive == true) {
+            Timber.d("Rebind already in progress (%s) — ignoring '%s'", reason, reason)
+            return
+        }
+        val config = activeConfigRef.get() ?: return
+        rebindJob = scope.launch {
+            Timber.i("Rebinding tunnel: %s", reason)
+            runCatching {
                 val backend = currentBackend
                 val tunnel = currentTunnel
                 if (backend != null && tunnel != null) {
-                    scope.launch {
-                        runCatching { backend.setState(tunnel, Tunnel.State.DOWN, null) }
-                    }
+                    backend.setState(tunnel, Tunnel.State.DOWN, null)
                 }
+                val service = ensureServiceStarted()
+                val activeBackend = obtainBackend(service)
+                val wgTunnel = buildTunnel()
+                activeBackend.setState(wgTunnel, Tunnel.State.UP, buildWgConfig(config))
+                currentTunnel = wgTunnel
+            }.onFailure { t ->
+                Timber.e(t, "Tunnel rebind failed after network change")
+                killTunnel("rebind failed: ${t.message ?: t.javaClass.simpleName}")
             }
         }
     }
@@ -231,6 +319,9 @@ class VpnTunnel @Inject constructor(
         _state.value = TunnelState.DISCONNECTING
         statsJob?.cancel()
         statsJob = null
+        rebindJob?.cancel()
+        rebindJob = null
+        unregisterNetworkCallback()
         val backend = currentBackend
         val tunnel = currentTunnel
         if (backend != null && tunnel != null) {
@@ -357,7 +448,9 @@ class VpnTunnel @Inject constructor(
                     startStatsPolling()
                 }
                 Tunnel.State.DOWN -> {
-                    if (_state.value == TunnelState.CONNECTED) {
+                    // A rebind intentionally bounces the backend DOWN before
+                    // going UP again; only surface a real disconnect.
+                    if (_state.value == TunnelState.CONNECTED && rebindJob?.isActive != true) {
                         statsJob?.cancel()
                         statsJob = null
                         _stats.value = null
@@ -414,12 +507,20 @@ class VpnTunnel @Inject constructor(
     private fun registerNetworkCallbackOnce() {
         if (networkCallbackRegistered) return
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-        runCatching { cm.registerNetworkCallback(request, networkCallback) }
-            .onSuccess { networkCallbackRegistered = true }
+        runCatching { cm.registerDefaultNetworkCallback(networkCallback) }
+            .onSuccess {
+                networkCallbackRegistered = true
+                Timber.i("Default-network callback registered")
+            }
             .onFailure { Timber.w(it, "Could not register network callback") }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching { cm.unregisterNetworkCallback(networkCallback) }
+        networkCallbackRegistered = false
+        networkTracker.reset()
     }
 
     private companion object {
