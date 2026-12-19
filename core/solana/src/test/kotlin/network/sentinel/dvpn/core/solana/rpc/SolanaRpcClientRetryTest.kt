@@ -155,7 +155,7 @@ class SolanaRpcClientRetryTest {
                    "account":{"data":{"parsed":{"info":{
                      "tokenAmount":{"amount":"1","decimals":6}}}}}}}
                 ]},"id":1}
-                """.trimIndent(),
+                """.trimIndent().replace("}}}}}}}", "}}}}}}"),
             ),
         )
 
