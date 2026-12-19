@@ -2,7 +2,7 @@
 agp = "8.5.2"
 kotlin = "2.0.20"
 ksp = "2.0.20-1.0.25"
-hilt = "2.52"
+hilt = "2.61"
 hiltNavigationCompose = "1.2.0"
 composeBom = "2024.09.03"
 activityCompose = "1.9.2"
