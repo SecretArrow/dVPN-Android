@@ -84,6 +84,8 @@ private fun MainActivityContent(
     mainViewModel: MainViewModel,
     vpnTunnel: VpnTunnel,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+
     // Node awaiting VPN consent; connect resumes automatically on grant.
     var pendingConnectNode by remember { mutableStateOf<NodeInfo?>(null) }
     var showVpnPermissionDialog by remember { mutableStateOf(false) }
@@ -104,11 +106,11 @@ private fun MainActivityContent(
      * consent dialog when needed, then hands the node to the session.
      */
     val connectGate: (NodeInfo) -> Unit = { node ->
-        if (vpnTunnel.isVpnPrepared(androidx.compose.ui.platform.LocalContext.current)) {
+        if (vpnTunnel.isVpnPrepared(context)) {
             mainViewModel.connect(node)
         } else {
             pendingConnectNode = node
-            vpnTunnel.vpnPermissionIntent(androidx.compose.ui.platform.LocalContext.current)?.let { intent ->
+            vpnTunnel.vpnPermissionIntent(context)?.let { intent ->
                 vpnPermissionLauncher.launch(intent)
             }
         }
@@ -123,7 +125,7 @@ private fun MainActivityContent(
     LaunchedEffect(notificationsAsked) {
         if (!notificationsAsked &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !NotificationPermissionHelper.isGranted(androidx.compose.ui.platform.LocalContext.current)
+            !NotificationPermissionHelper.isGranted(context)
         ) {
             notificationsAsked = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
