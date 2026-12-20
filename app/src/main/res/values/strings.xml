@@ -131,6 +131,8 @@
     <string name="wallet_reveal_title">Reveal seed phrase</string>
     <string name="wallet_reveal_subtitle">Authenticate to show your 24 words</string>
     <string name="wallet_biometric_unavailable">Biometric or device-credential unlock is required to reveal the seed phrase</string>
+    <string name="wallet_auth_unavailable">The authentication prompt could not be opened on this device. Try again, or reinstall the app if it keeps failing.</string>
+    <string name="wallet_auth_none_enrolled">No screen lock is set up. To unlock the wallet, set a PIN, pattern or password in Android system settings (and optionally enroll a fingerprint), then try again.</string>
     <string name="wallet_event_info_title">Wallet</string>
     <string name="wallet_event_error_title">Something went wrong</string>
     <string name="wallet_wipe">Wipe wallet</string>

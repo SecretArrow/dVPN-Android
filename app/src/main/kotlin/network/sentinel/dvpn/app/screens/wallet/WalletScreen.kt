@@ -144,20 +144,27 @@ fun WalletScreen(
             publicKeyBase58 = state.publicKeyBase58,
             onUnlock = {
                 val activity = context as? FragmentActivity
-                if (activity == null) {
-                    eventIsError = true
-                    eventMessage = context.getString(R.string.wallet_biometric_unavailable)
-                } else if (BiometricGate.canAuthenticate(activity)) {
-                    BiometricGate.authenticate(
-                        activity = activity,
-                        title = context.getString(R.string.wallet_unlock_title),
-                        subtitle = context.getString(R.string.wallet_unlock_subtitle),
-                        onSuccess = Runnable { walletViewModel.unlock() },
-                        onError = { /* user canceled or sensor error; stays locked */ },
-                    )
-                } else {
-                    eventIsError = true
-                    eventMessage = context.getString(R.string.wallet_biometric_unavailable)
+                when {
+                    activity == null ->
+                        showUnlockFailed(context) { eventIsError = true; eventMessage = it }
+
+                    BiometricGate.canAuthenticate(activity) ->
+                        BiometricGate.authenticate(
+                            activity = activity,
+                            title = context.getString(R.string.wallet_unlock_title),
+                            subtitle = context.getString(R.string.wallet_unlock_subtitle),
+                            onSuccess = Runnable { walletViewModel.unlock() },
+                            onError = { reason ->
+                                // Not a silent drop: the user tapped Unlock
+                                // and something went wrong — say what.
+                                eventIsError = true
+                                eventMessage = reason
+                            },
+                        )
+
+                    else -> showUnlockUnavailable(context) {
+                        eventIsError = true; eventMessage = it
+                    }
                 }
             },
         )
@@ -170,20 +177,25 @@ fun WalletScreen(
             onStartCloseChannel = walletViewModel::startCloseChannel,
             onReveal = {
                 val activity = context as? FragmentActivity
-                if (activity == null) {
-                    eventIsError = true
-                    eventMessage = context.getString(R.string.wallet_biometric_unavailable)
-                } else if (BiometricGate.canAuthenticate(activity)) {
-                    BiometricGate.authenticate(
-                        activity = activity,
-                        title = context.getString(R.string.wallet_reveal_title),
-                        subtitle = context.getString(R.string.wallet_reveal_subtitle),
-                        onSuccess = Runnable { walletViewModel.revealMnemonic() },
-                        onError = { /* user canceled or sensor error; silently drop */ },
-                    )
-                } else {
-                    eventIsError = true
-                    eventMessage = context.getString(R.string.wallet_biometric_unavailable)
+                when {
+                    activity == null ->
+                        showUnlockFailed(context) { eventIsError = true; eventMessage = it }
+
+                    BiometricGate.canAuthenticate(activity) ->
+                        BiometricGate.authenticate(
+                            activity = activity,
+                            title = context.getString(R.string.wallet_reveal_title),
+                            subtitle = context.getString(R.string.wallet_reveal_subtitle),
+                            onSuccess = Runnable { walletViewModel.revealMnemonic() },
+                            onError = { reason ->
+                                eventIsError = true
+                                eventMessage = reason
+                            },
+                        )
+
+                    else -> showUnlockUnavailable(context) {
+                        eventIsError = true; eventMessage = it
+                    }
                 }
             },
         )
@@ -205,6 +217,26 @@ fun WalletScreen(
     }
 }
 
+/** The auth prompt could not even be shown (no activity / broken setup). */
+private fun showUnlockFailed(
+    context: android.content.Context,
+    show: (String) -> Unit,
+) {
+    show(context.getString(R.string.wallet_auth_unavailable))
+}
+
+/**
+ * No usable authenticator on this device: no enrolled biometric AND no
+ * device credential (PIN/pattern/password). Explains the exact remedy
+ * instead of a generic "something went wrong".
+ */
+private fun showUnlockUnavailable(
+    context: android.content.Context,
+    show: (String) -> Unit,
+) {
+    show(context.getString(R.string.wallet_auth_none_enrolled))
+}
+
 /**
  * Locked wallet: address visible, secrets not. Unlock requires the
  * biometric / device-credential gate; this screen is the ONLY unlock
@@ -214,8 +246,7 @@ fun WalletScreen(
 private fun LockedContent(
     publicKeyBase58: String,
     onUnlock: () -> Unit,
-) {
-    Column(
+) {    Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())

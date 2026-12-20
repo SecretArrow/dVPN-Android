@@ -129,8 +129,13 @@ private fun MainActivityContent(
 
             else -> {
                 pendingConnectNode = node
-                vpnTunnel.vpnPermissionIntent(context)?.let { intent ->
+                val intent = vpnTunnel.vpnPermissionIntent(context)
+                if (intent != null) {
                     vpnPermissionLauncher.launch(intent)
+                } else {
+                    // prepare() returned null although isVpnPrepared() said
+                    // false — should not happen, but never stay silent.
+                    mainViewModel.connect(node)
                 }
             }
         }

@@ -18,14 +18,31 @@ import java.util.function.Consumer
  */
 object BiometricGate {
 
-    /** True when at least weak biometric (or credential) auth is available. */
+    /**
+     * The authenticator set the prompt accepts: weak biometrics (fingerprint,
+     * face) OR the device credential (PIN / pattern / password).
+     */
+    private const val AUTHENTICATORS =
+        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+    /**
+     * True when ANY of the accepted authenticators is usable — biometric OR
+     * device credential.
+     *
+     * Regression note: this used to check `BIOMETRIC_WEAK` alone, so users
+     * protecting their phone with only a PIN/pattern (no enrolled
+     * fingerprint) were refused wallet unlock and mnemonic reveal with a
+     * "Something went wrong" dialog, even though the prompt itself fully
+     * supports device-credential auth. That made the wallet permanently
+     * locked — and with it every Connect attempt — after an app restart.
+     */
     fun canAuthenticate(context: Context): Boolean =
-        BiometricManager.from(context)
-            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) ==
+        BiometricManager.from(context).canAuthenticate(AUTHENTICATORS) ==
             BiometricManager.BIOMETRIC_SUCCESS
 
     /**
-     * Shows a system biometric prompt.
+     * Shows a system biometric / device-credential prompt.
      *
      * @param onSuccess invoked on the main executor when authentication
      * succeeded.
@@ -61,10 +78,7 @@ object BiometricGate {
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
-            .setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            )
+            .setAllowedAuthenticators(AUTHENTICATORS)
             .build()
         prompt.authenticate(info)
     }
