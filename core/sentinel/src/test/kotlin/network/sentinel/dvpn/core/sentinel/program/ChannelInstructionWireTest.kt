@@ -127,6 +127,54 @@ class ChannelInstructionWireTest {
     }
 
     @Test
+    fun `startCloseChannel uses program id grant placeholder`() {
+        // Verified against a live successful devnet start_close_channel tx:
+        // accounts = [signer, config, channel, PROGRAM].
+        val channelPda = Pubkey.fromString("9GNnrcC8BYQKVfudMDsqkTAdgznqLCds3nvQbiMfASRN")
+        val client = SentinelProgramClient(NoopRpc())
+        val ix = client.startCloseChannelInstruction(
+            env = env,
+            signerPubkey = signer,
+            channelPda = channelPda,
+        )
+        assertThat(ix.keys).hasSize(4)
+        assertThat(ix.keys[0].pubkey).isEqualTo(signer)
+        assertThat(ix.keys[0].signer).isTrue()
+        // config = PDA[b"config"] under this test environment's program id
+        // (the devnet fixture address Cu5vo… belongs to the real program id).
+        assertThat(ix.keys[1].pubkey).isEqualTo(client.findConfigPda(env))
+        assertThat(ix.keys[2].pubkey).isEqualTo(channelPda)
+        assertThat(ix.keys[2].writable).isTrue()
+        assertThat(ix.keys[3].pubkey).isEqualTo(env.programId)
+        assertThat(ix.keys[3].writable).isFalse()
+        assertThat(ix.data.copyOfRange(0, 8))
+            .isEqualTo(AccountDiscriminants.START_CLOSE_CHANNEL)
+    }
+
+    @Test
+    fun `closeChannel uses program id grant placeholder and writable rent recipient`() {
+        val channelPda = Pubkey.fromString("9GNnrcC8BYQKVfudMDsqkTAdgznqLCds3nvQbiMfASRN")
+        val userPda = Pubkey.fromString("JBg9Rcf7ygws1kUWRvSJpHDfFmiuMgiKnJ5Jz8y8RA25")
+        val nodePda = Pubkey.fromString("7vfACxthUe1eRF3XUUqrJD37Q7QbFTmzNCha22PnyNHc")
+        val ix = SentinelProgramClient(NoopRpc()).closeChannelInstruction(
+            env = env,
+            signerPubkey = signer,
+            channelPda = channelPda,
+            userPda = userPda,
+            nodePda = nodePda,
+            rentRecipient = signer,
+        )
+        assertThat(ix.keys).hasSize(7)
+        // grant slot (#4) = program id, NOT system:
+        assertThat(ix.keys[4].pubkey).isEqualTo(env.programId)
+        // rent recipient receives lamports → writable:
+        assertThat(ix.keys[6].pubkey).isEqualTo(signer)
+        assertThat(ix.keys[6].writable).isTrue()
+        assertThat(ix.data.copyOfRange(0, 8))
+            .isEqualTo(AccountDiscriminants.CLOSE_CHANNEL)
+    }
+
+    @Test
     fun `ConfigAccount rejects short data`() {
         val threw = try {
             SentinelProgramClient.ConfigAccount.decode(ByteArray(100)); false

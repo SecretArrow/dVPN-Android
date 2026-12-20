@@ -23,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import network.sentinel.dvpn.app.navigation.DvpnApp
 import network.sentinel.dvpn.app.system.NotificationPermissionHelper
@@ -90,6 +91,14 @@ private fun MainActivityContent(
     var pendingConnectNode by remember { mutableStateOf<NodeInfo?>(null) }
     var showVpnPermissionDialog by remember { mutableStateOf(false) }
 
+    // Explanatory dialog for connect requests that cannot start: no wallet,
+    // locked wallet, or a flow already in progress. Every guard the user can
+    // hit must SAY something — silent no-ops are a bug.
+    var connectBlockReason by remember { mutableStateOf<ConnectBlockReason?>(null) }
+
+    val wallet by mainViewModel.wallet.collectAsStateWithLifecycle()
+    val lockState by mainViewModel.lockState.collectAsStateWithLifecycle()
+
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -102,16 +111,27 @@ private fun MainActivityContent(
     }
 
     /**
-     * The single connect entry point used by every screen: shows the VPN
-     * consent dialog when needed, then hands the node to the session.
+     * The single connect entry point used by every screen. Checks, in
+     * order: wallet exists → wallet unlocked → VPN consent → session
+     * started. Each failed check shows an explanatory dialog instead of
+     * silently doing nothing.
      */
     val connectGate: (NodeInfo) -> Unit = { node ->
-        if (vpnTunnel.isVpnPrepared(context)) {
-            mainViewModel.connect(node)
-        } else {
-            pendingConnectNode = node
-            vpnTunnel.vpnPermissionIntent(context)?.let { intent ->
-                vpnPermissionLauncher.launch(intent)
+        when {
+            wallet == null ->
+                connectBlockReason = ConnectBlockReason.NoWallet
+
+            lockState != network.sentinel.dvpn.core.wallet.WalletLockState.UNLOCKED ->
+                connectBlockReason = ConnectBlockReason.WalletLocked
+
+            vpnTunnel.isVpnPrepared(context) ->
+                mainViewModel.connect(node)
+
+            else -> {
+                pendingConnectNode = node
+                vpnTunnel.vpnPermissionIntent(context)?.let { intent ->
+                    vpnPermissionLauncher.launch(intent)
+                }
             }
         }
     }
@@ -147,7 +167,43 @@ private fun MainActivityContent(
                 },
             )
         }
+
+        connectBlockReason?.let { reason ->
+            ConnectBlockedDialog(
+                title = stringResource(reason.titleRes),
+                text = stringResource(reason.textRes),
+                onDismiss = { connectBlockReason = null },
+            )
+        }
     }
+}
+
+/** Why a connect tap could not start a session flow, with copy for the dialog. */
+private enum class ConnectBlockReason(
+    val titleRes: Int,
+    val textRes: Int,
+) {
+    NoWallet(R.string.connect_no_wallet_title, R.string.connect_no_wallet_text),
+    WalletLocked(R.string.connect_wallet_locked_title, R.string.connect_wallet_locked_text),
+    InProgress(R.string.connect_in_progress_title, R.string.connect_in_progress_text),
+}
+
+@Composable
+private fun ConnectBlockedDialog(
+    title: String,
+    text: String,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
+            }
+        },
+    )
 }
 
 /**

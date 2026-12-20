@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -226,6 +227,17 @@ private fun NodesList(
         return
     }
 
+    // While a connect flow is running the buttons are disabled; say WHY so
+    // a disabled Connect never looks like a dead button.
+    if (connecting) {
+        Text(
+            text = stringResource(R.string.nodes_connecting_banner),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize(),
@@ -283,9 +295,17 @@ private fun NodeRow(
                     onClick = onConnect,
                     enabled = !connecting && !connectedHere,
                 ) {
+                    if (connecting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Text(
                         text = when {
                             connectedHere -> stringResource(R.string.nodes_connected)
+                            connecting -> stringResource(R.string.nodes_connecting)
                             else -> stringResource(R.string.action_connect)
                         },
                     )

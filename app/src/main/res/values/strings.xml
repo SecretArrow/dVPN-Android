@@ -74,6 +74,7 @@
     <string name="nodes_empty">No listed nodes found on the program.</string>
     <string name="nodes_no_match">No nodes match your search.</string>
     <string name="nodes_connected">Connected</string>
+    <string name="nodes_connecting">Connecting…</string>
     <string name="nodes_price_per_gb">%1$s DVPN / GB</string>
     <string name="nodes_switch_title">Switch node?</string>
     <string name="nodes_switch_text">Disconnect current session first? The active channel settles on-chain and a new one opens for the selected node.</string>
@@ -114,6 +115,18 @@
     <string name="wallet_channel_close">Start channel close</string>
     <string name="wallet_channel_settle_note">Closed channels settle on-chain by the node after the rent delay.</string>
     <string name="wallet_lock">Lock wallet</string>
+    <string name="wallet_locked_title">Wallet locked</string>
+    <string name="wallet_locked_text">Your wallet is locked. Unlock it with your fingerprint or device credential to connect, sign transactions and see balances.</string>
+    <string name="wallet_unlock_action">Unlock wallet</string>
+    <string name="wallet_unlock_title">Unlock wallet</string>
+    <string name="wallet_unlock_subtitle">Authenticate to unlock your wallet</string>
+    <string name="connect_wallet_locked_title">Wallet locked</string>
+    <string name="connect_wallet_locked_text">Unlock your wallet first (Wallet tab → Unlock), then try connecting again.</string>
+    <string name="connect_no_wallet_title">No wallet yet</string>
+    <string name="connect_no_wallet_text">Create or import a wallet in the Wallet tab before connecting to a node.</string>
+    <string name="connect_in_progress_title">Connection in progress</string>
+    <string name="connect_in_progress_text">A connection attempt is already running — watch its progress on the Dashboard.</string>
+    <string name="nodes_connecting_banner">Connecting… watch the Dashboard for live progress.</string>
     <string name="wallet_reveal">Reveal seed phrase</string>
     <string name="wallet_reveal_title">Reveal seed phrase</string>
     <string name="wallet_reveal_subtitle">Authenticate to show your 24 words</string>

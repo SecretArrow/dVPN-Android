@@ -61,7 +61,18 @@ class WalletManager @Inject constructor(
 
     private val prefs: SharedPreferences by lazy { createPrefs() }
 
-    private val _activeWallet = MutableStateFlow<ActiveWallet?>(null)
+    // Surface an existing wallet's identity (not its secrets) at
+    // construction so the UI can render the Locked state with the address
+    // immediately after an app restart, instead of briefly (or permanently,
+    // pre-Locked-state) showing "no wallet". Property initialization order
+    // matters: `prefs` is declared first, so the lazy is safe to touch here.
+    private val _activeWallet = MutableStateFlow(
+        runCatching {
+            prefs.getString(KEY_PUBKEY, null)
+                ?.takeIf { prefs.contains(KEY_MNEMONIC) }
+                ?.let { ActiveWallet(publicKey = Pubkey.fromString(it)) }
+        }.getOrNull(),
+    )
     val activeWallet: StateFlow<ActiveWallet?> = _activeWallet.asStateFlow()
 
     private val _lockState = MutableStateFlow(WalletLockState.LOCKED)

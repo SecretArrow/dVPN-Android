@@ -32,6 +32,10 @@ import javax.inject.Inject
  *
  * - [NoWallet]     — no encrypted mnemonic on device; hero create/import UI.
  * - [ShowMnemonic] — a freshly created wallet; the 24 words are shown ONCE.
+ * - [Locked]       — an existing wallet that is locked (fresh app start or
+ *   explicit lock); shows the address + a biometric unlock button. Without
+ *   this state a locked wallet used to render as NoWallet, hiding the
+ *   unlock path entirely and making Connect silently fail.
  * - [WalletView]   — an existing, unlocked wallet with balances + channel.
  */
 sealed interface WalletUiState {
@@ -39,6 +43,9 @@ sealed interface WalletUiState {
 
     /** @param words the 24 mnemonic words in order; shown exactly once. */
     data class ShowMnemonic(val words: List<String>) : WalletUiState
+
+    /** @param publicKeyBase58 the locked wallet's address (safe to display). */
+    data class Locked(val publicKeyBase58: String) : WalletUiState
 
     /**
      * @param publicKeyBase58 full address for copy/explorer actions.
@@ -142,6 +149,13 @@ class WalletViewModel @Inject constructor(
                 dvpnAccounts = accounts,
                 channel = ch,
                 channelClosing = closing,
+            )
+            // A wallet exists but is locked (fresh app start / explicit lock):
+            // keep the address visible and offer biometric unlock. Rendering
+            // this as NoWallet hid the only unlock path and made every
+            // connect attempt fail silently with "Wallet is locked".
+            active != null -> WalletUiState.Locked(
+                publicKeyBase58 = active.publicKey.toBase58(),
             )
             else -> WalletUiState.NoWallet
         }
@@ -247,6 +261,22 @@ class WalletViewModel @Inject constructor(
     fun lock() {
         mnemonicWords = emptyList()
         walletManager.lock()
+    }
+
+    /**
+     * Unlocks the stored wallet. The UI MUST have completed a BiometricGate
+     * prompt before calling (same contract as revealMnemonic).
+     */
+    fun unlock() {
+        viewModelScope.launch {
+            walletManager.unlock()
+                .onSuccess { _events.tryEmit(WalletEvent.Info("Wallet unlocked")) }
+                .onFailure { error ->
+                    _events.tryEmit(
+                        WalletEvent.Error(error.message ?: "Unlock failed"),
+                    )
+                }
+        }
     }
 
     /**

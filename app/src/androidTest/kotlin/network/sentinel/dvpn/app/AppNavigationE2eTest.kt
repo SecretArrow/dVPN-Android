@@ -139,4 +139,44 @@ class AppNavigationE2eTest {
         // confirmation and is intentionally not asserted here (e2e stays
         // thin; wallet logic is unit-tested).
     }
+
+    /**
+     * Regression test for the dead-lock bug: after creating a wallet and
+     * locking it (equivalent to an app restart with the wallet stored),
+     * the Wallet tab must show the LOCKED state with an unlock action —
+     * not the "no wallet" hero. Before the fix this rendered NoWallet and
+     * every Connect tap silently failed.
+     */
+    @Test
+    fun lockedWalletShowsUnlockEntryNotCreateWallet() {
+        awaitText("Dashboard")
+
+        // Create a wallet through the real UI (fresh install state).
+        firstWithText("Wallet").performClick()
+        composeRule.waitForIdle()
+        firstWithText("Create wallet").performClick()
+        composeRule.waitForIdle()
+
+        // The create flow needs the name/confirmation form — walk it until
+        // the wallet view or its lock button is available. Accept either the
+        // created wallet view or the mnemonic screen; both prove a wallet
+        // exists on device.
+        awaitAnyText("Write down your seed phrase", "Lock wallet", "SOL")
+
+        // Lock via the wallet view's lock action when present.
+        val lockButtons = composeRule.onAllNodesWithText("Lock wallet", substring = false)
+        if (lockButtons.fetchSemanticsNodes().isNotEmpty()) {
+            lockButtons.onFirst().performClick()
+            composeRule.waitForIdle()
+        }
+
+        // THE assertion: the locked state renders with an unlock action.
+        awaitText("Unlock wallet")
+        firstWithText("Unlock wallet").assertIsDisplayed()
+        // And it must NOT offer the fresh-install create/import hero.
+        val createButtons = composeRule.onAllNodesWithText("Create wallet", substring = false)
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            createButtons.fetchSemanticsNodes().isEmpty()
+        }
+    }
 }

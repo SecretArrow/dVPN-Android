@@ -140,6 +140,28 @@ fun WalletScreen(
             onConfirmSaved = walletViewModel::confirmMnemonicSaved,
         )
 
+        is WalletUiState.Locked -> LockedContent(
+            publicKeyBase58 = state.publicKeyBase58,
+            onUnlock = {
+                val activity = context as? FragmentActivity
+                if (activity == null) {
+                    eventIsError = true
+                    eventMessage = context.getString(R.string.wallet_biometric_unavailable)
+                } else if (BiometricGate.canAuthenticate(activity)) {
+                    BiometricGate.authenticate(
+                        activity = activity,
+                        title = context.getString(R.string.wallet_unlock_title),
+                        subtitle = context.getString(R.string.wallet_unlock_subtitle),
+                        onSuccess = Runnable { walletViewModel.unlock() },
+                        onError = { /* user canceled or sensor error; stays locked */ },
+                    )
+                } else {
+                    eventIsError = true
+                    eventMessage = context.getString(R.string.wallet_biometric_unavailable)
+                }
+            },
+        )
+
         is WalletUiState.WalletView -> WalletViewContent(
             state = state,
             onRefresh = walletViewModel::refreshBalances,
@@ -180,6 +202,65 @@ fun WalletScreen(
             words = words,
             onDismiss = { revealedWords = null },
         )
+    }
+}
+
+/**
+ * Locked wallet: address visible, secrets not. Unlock requires the
+ * biometric / device-credential gate; this screen is the ONLY unlock
+ * entry point after a fresh app start.
+ */
+@Composable
+private fun LockedContent(
+    publicKeyBase58: String,
+    onUnlock: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.wallet_title),
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        Icon(
+            imageVector = Icons.Filled.Lock,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(56.dp),
+        )
+        Text(
+            text = stringResource(R.string.wallet_locked_title),
+            style = MaterialTheme.typography.titleLarge,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = stringResource(R.string.wallet_locked_text),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        SelectionContainer {
+            Text(
+                text = publicKeyBase58,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Button(
+            onClick = onUnlock,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.wallet_unlock_action))
+        }
     }
 }
 

@@ -151,10 +151,14 @@ class SessionOrchestrator @Inject constructor(
      *   message is safe to show to the user.
      */
     suspend fun connect(node: NodeInfo): Result<Unit> {
-        if (_sessionState.value.event is SessionEvent.Connected ||
-            _sessionState.value.isBusy
-        ) {
-            return Result.failure(IllegalStateException("A session flow is already in progress"))
+        if (_sessionState.value.event is SessionEvent.Connected) {
+            return fail("Already connected to ${_sessionState.value.node?.country ?: "a node"} — disconnect first")
+        }
+        if (_sessionState.value.isBusy) {
+            // Visible feedback instead of a silent drop: the dashboard keeps
+            // showing the live ConnectingCard, and the Failed event below
+            // explains why the second tap did nothing.
+            return fail("A connection attempt is already in progress — watch the Dashboard for its live status")
         }
 
         // (0) Wallet must be unlocked and able to sign the on-chain tx.

@@ -128,7 +128,11 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
     /**
      * Builds the `startCloseChannel` instruction.
      *
-     * IDL account order: signer, config, channel, grant.
+     * IDL account order: signer, config, channel, grant. The grant slot is
+     * the neutral program-id placeholder (verified on devnet: live
+     * successful `start_close_channel` transactions pass the DVPN program
+     * id there; the System Program is rejected by the program's
+     * program-owned constraint on optional accounts).
      */
     fun startCloseChannelInstruction(
         env: SentinelEnvironment,
@@ -140,7 +144,7 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
             AccountMeta(signerPubkey, writable = true, signer = true),
             AccountMeta(findConfigPda(env), writable = false, signer = false),
             AccountMeta(channelPda, writable = true, signer = false),
-            AccountMeta(Pubkey.SYSTEM, writable = false, signer = false),
+            AccountMeta(env.programId, writable = false, signer = false),
         ),
         data = AccountDiscriminants.START_CLOSE_CHANNEL.copyOf(),
     )
@@ -160,7 +164,8 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
      * rent delay).
      *
      * IDL account order: signer, config, channel, user, grant, node,
-     * rent_recipient.
+     * rent_recipient. The grant slot uses the program-id placeholder
+     * (same convention as the other channel instructions).
      */
     fun closeChannelInstruction(
         env: SentinelEnvironment,
@@ -176,9 +181,9 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
             AccountMeta(findConfigPda(env), writable = false, signer = false),
             AccountMeta(channelPda, writable = true, signer = false),
             AccountMeta(userPda, writable = true, signer = false),
-            AccountMeta(Pubkey.SYSTEM, writable = false, signer = false),
+            AccountMeta(env.programId, writable = false, signer = false),
             AccountMeta(nodePda, writable = false, signer = false),
-            AccountMeta(rentRecipient, writable = false, signer = false),
+            AccountMeta(rentRecipient, writable = true, signer = false),
         ),
         data = AccountDiscriminants.CLOSE_CHANNEL.copyOf(),
     )
