@@ -19,11 +19,19 @@ import java.io.ByteArrayOutputStream
  * channel lifecycle and account readers.
  *
  * Grant accounts: the IDL accepts an optional grant account for subsidized
- * usage. When the caller is the channel owner (no grant exists), the Solana
- * convention is to pass the System Program pubkey as a neutral, "absent"
- * grant: it is a funded account not owned by the dVPN program, so the program
- * treats it as no grant. This client always passes SystemProgram as the
- * grant.
+ * usage. The deployed program requires the grant account to be owned by the
+ * dVPN program itself (a real Grant PDA). When the caller is the channel
+ * owner (no grant), the neutral placeholder is the DVPN PROGRAM id —
+ * verified on devnet: passing the System Program instead fails with
+ * `AccountOwnedByWrongProgram` (3007) on the grant account, while the
+ * program id passes and the instruction proceeds.
+ *
+ * Vault: the escrow vault is NOT derivable as the ATA of the config PDA —
+ * the program stores the actual vault token account INSIDE the config
+ * account (field at byte offset 105, after disc 8 + authority 32 + system
+ * 32 + mint 32 + u8 flags... see [ConfigAccount]). Both
+ * [openChannel] and [fundChannels] read it from chain via [vaultOf] so they
+ * never reference a wrong vault.
  */
 class SentinelProgramClient(private val rpc: SolanaRpcClient) {
 
@@ -44,13 +52,13 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
         channelId: ByteArray,
         escrowBaseUnits: ULong,
         voucherSignerPubkey: Pubkey,
+        vault: Pubkey,
+        ownerToken: Pubkey,
     ): Instruction {
         require(channelId.size == 32) { "channelId must be 32 bytes" }
         val configPda = findConfigPda(env)
         val userPda = findUserPda(env, signerPubkey)
         val channelPda = findChannelPda(env, signerPubkey, channelId)
-        val vaultAta = deriveVaultAta(env)
-        val ownerAta = deriveOwnerAta(env, signerPubkey)
         val data = ByteArrayOutputStream(8 + 32 + 8 + 1 + 32 + 32 + 32)
         data.write(AccountDiscriminants.OPEN_CHANNEL)
         data.write(channelId)
@@ -66,13 +74,13 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
                 AccountMeta(signerPubkey, writable = true, signer = true),
                 AccountMeta(configPda, writable = false, signer = false),
                 AccountMeta(signerPubkey, writable = false, signer = false),
-                AccountMeta(Pubkey.SYSTEM, writable = false, signer = false),
+                AccountMeta(env.programId, writable = false, signer = false),
                 AccountMeta(userPda, writable = true, signer = false),
                 AccountMeta(nodePda, writable = false, signer = false),
                 AccountMeta(channelPda, writable = true, signer = false),
-                AccountMeta(vaultAta, writable = true, signer = false),
+                AccountMeta(vault, writable = true, signer = false),
                 AccountMeta(env.mint, writable = false, signer = false),
-                AccountMeta(ownerAta, writable = false, signer = false),
+                AccountMeta(ownerToken, writable = true, signer = false),
                 AccountMeta(Programs.TOKEN_2022, writable = false, signer = false),
                 AccountMeta(signerPubkey, writable = true, signer = true),
                 AccountMeta(Pubkey.SYSTEM, writable = false, signer = false),
@@ -84,6 +92,11 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
     /**
      * Opens (and funds) a channel on-chain, waits for confirmation and
      * returns the channel PDA.
+     *
+     * The vault is read from the on-chain config account and the owner's
+     * token account is resolved to the wallet's FIRST FUNDED DVPN token
+     * account (devnet faucet tooling frequently credits auxiliary token
+     * accounts instead of the canonical ATA).
      */
     suspend fun openChannel(
         env: SentinelEnvironment,
@@ -94,6 +107,11 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
         voucherSignerPubkey: Pubkey,
     ): Result<Pubkey> {
         val channelPda = findChannelPda(env, signer.publicKey, channelId)
+        val vault = vaultOf(env).getOrElse { return Result.failure(it) }
+        val ownerToken = fundedOwnerToken(env, signer.publicKey)
+            ?: return Result.failure(
+                IllegalStateException("wallet has no funded DVPN token account for ${env.mint.toBase58()}"),
+            )
         val instruction = openChannelInstruction(
             env = env,
             signerPubkey = signer.publicKey,
@@ -101,6 +119,8 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
             channelId = channelId,
             escrowBaseUnits = escrowBaseUnits,
             voucherSignerPubkey = voucherSignerPubkey,
+            vault = vault,
+            ownerToken = ownerToken,
         )
         return signAndSend(env, signer, listOf(instruction)).map { channelPda }
     }
@@ -195,6 +215,8 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
         signerPubkey: Pubkey,
         channelPda: Pubkey,
         amount: ULong,
+        vault: Pubkey,
+        ownerToken: Pubkey,
     ): Instruction {
         val data = ByteArrayOutputStream(8 + 4 + 8)
         data.write(AccountDiscriminants.FUND_CHANNELS)
@@ -206,10 +228,10 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
                 AccountMeta(findConfigPda(env), writable = false, signer = false),
                 AccountMeta(signerPubkey, writable = false, signer = false),
                 AccountMeta(findUserPda(env, signerPubkey), writable = true, signer = false),
-                AccountMeta(Pubkey.SYSTEM, writable = false, signer = false),
-                AccountMeta(deriveVaultAta(env), writable = true, signer = false),
+                AccountMeta(env.programId, writable = false, signer = false),
+                AccountMeta(vault, writable = true, signer = false),
                 AccountMeta(env.mint, writable = false, signer = false),
-                AccountMeta(deriveOwnerAta(env, signerPubkey), writable = false, signer = false),
+                AccountMeta(ownerToken, writable = true, signer = false),
                 AccountMeta(Programs.TOKEN_2022, writable = false, signer = false),
                 AccountMeta(channelPda, writable = true, signer = false),
             ),
@@ -224,7 +246,19 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
         channelPda: Pubkey,
         amount: ULong,
     ): Result<Unit> {
-        val instruction = fundChannelsInstruction(env, signer.publicKey, channelPda, amount)
+        val vault = vaultOf(env).getOrElse { return Result.failure(it) }
+        val ownerToken = fundedOwnerToken(env, signer.publicKey)
+            ?: return Result.failure(
+                IllegalStateException("wallet has no funded DVPN token account for ${env.mint.toBase58()}"),
+            )
+        val instruction = fundChannelsInstruction(
+            env = env,
+            signerPubkey = signer.publicKey,
+            channelPda = channelPda,
+            amount = amount,
+            vault = vault,
+            ownerToken = ownerToken,
+        )
         return signAndSend(env, signer, listOf(instruction)).map { }
     }
 
@@ -343,12 +377,70 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
             env.programId,
         ).first
 
+    /** Grant PDA: seeds `[b"grant", owner, signer, target]`. */
+    fun findGrantPda(
+        env: SentinelEnvironment,
+        owner: Pubkey,
+        signer: Pubkey,
+        target: Pubkey,
+    ): Pubkey =
+        Pda.findProgramAddress(
+            listOf(byteArrayOf(103, 114, 97, 110, 116), owner.bytes, signer.bytes, target.bytes), // b"grant"
+            env.programId,
+        ).first
+
+    // ------------------------------------------------------------------
+    // Config account (vault) resolution
+    // ------------------------------------------------------------------
+
     /**
-     * Vault ATA: the program treasury's associated token account for the DVPN
-     * mint — ATA of the config PDA under Token-2022.
+     * Decoded `config` account. The full 277-byte layout is not needed by
+     * the app — only the vault (the program's escrow token account) is
+     * consumed; it is stored as a plain Pubkey at byte offset 105.
      */
-    fun deriveVaultAta(env: SentinelEnvironment): Pubkey =
-        TokenProgram2022.deriveAta(findConfigPda(env), env.mint, Programs.TOKEN_2022)
+    data class ConfigAccount(val vault: Pubkey) {
+        companion object {
+            /** Byte offset of the vault Pubkey inside the config data. */
+            private const val VAULT_OFFSET = 105
+
+            fun decode(data: ByteArray): ConfigAccount {
+                require(data.size >= VAULT_OFFSET + 32) {
+                    "config account too small: ${data.size} bytes (need ${VAULT_OFFSET + 32})"
+                }
+                return ConfigAccount(vault = Pubkey.fromBytes(data.copyOfRange(VAULT_OFFSET, VAULT_OFFSET + 32)))
+            }
+        }
+    }
+
+    /**
+     * The escrow vault of [env], read from the on-chain config account and
+     * cached per program id. The vault is NOT the ATA of the config PDA —
+     * deriving it that way produced a nonexistent account and every channel
+     * transaction failed.
+     */
+    suspend fun vaultOf(env: SentinelEnvironment): Result<Pubkey> = runCatching {
+        cachedVault ?: run {
+            val account = rpc.getAccountInfo(findConfigPda(env))
+                ?: error("config account not found for ${env.programId.toBase58()}")
+            val vault = ConfigAccount.decode(account.first!!).vault
+            cachedVault = vault
+            vault
+        }
+    }
+
+    /**
+     * The wallet's first FUNDED DVPN token account for the environment mint
+     * (ATA preferred, then any account holding tokens), or null when the
+     * wallet holds none. The channel instructions debit escrow from this
+     * account, so it must actually exist and carry tokens.
+     */
+    private suspend fun fundedOwnerToken(env: SentinelEnvironment, owner: Pubkey): Pubkey? =
+        dvpnAccounts(env, owner)
+            .firstOrNull { it.amountBaseUnits > 0uL }
+            ?.account
+
+    @Volatile
+    private var cachedVault: Pubkey? = null
 
     /** The owner's associated token account for the DVPN mint. */
     fun deriveOwnerAta(env: SentinelEnvironment, owner: Pubkey): Pubkey =

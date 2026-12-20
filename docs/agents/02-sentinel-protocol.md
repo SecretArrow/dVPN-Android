@@ -224,6 +224,13 @@ Anchor discriminants (8B, prefix every instruction data): `open_channel` = `5b2d
 `fund_channels` = `bbf382baf9c6c33d`, `start_close_channel` = `5850cac5fbd3ab6d`,
 `close_channel` = `006824014200679d`, `redeem_channel_vouchers` = `74d5f50fb0a75e7c`.
 
+These are the FORWARD first 8 bytes of `sha256("global:<snake_case_name>")`.
+(An earlier revision of this doc listed the byte-REVERSED values; the
+deployed devnet program dispatches on the forward bytes — verified against
+live `open_channel` transactions and a `simulateTransaction` run on
+2026-12-20, where the reversed prefix fails with `InstructionFallbackNotFound`
+/ error 101 before any account check.)
+
 ### 5.1 open_channel — accounts in IDL order
 
 | # | Account | W/S | Derivation / constraint |
@@ -235,9 +242,9 @@ Anchor discriminants (8B, prefix every instruction data): `open_channel` = `5b2d
 | 4 | user | W | PDA [b"user", owner]; created lazily if empty |
 | 5 | node | R | PDA [b"node", node.owner, node.node_id]; must be Listed and live (listed_at + node_listing_ttl_seconds > now) |
 | 6 | channel | W | PDA [b"channel", owner, channel_id[32]] — new account; rent from rent_payer |
-| 7 | vault | W | config.vault = ATA(config, mint, Token-2022) |
+| 7 | vault | W | the escrow token account STORED in the config account at data offset 105 (NOT derivable as ATA(config, mint); deriving it produced a nonexistent account and every channel tx failed — verified on devnet 2026-12-20) |
 | 8 | mint | R | must equal config.mint |
-| 9 | owner_token | W | ATA(owner, mint) under Token-2022 |
+| 9 | owner_token | W | the owner's FUNDED token account for the mint — devnet faucet tooling often credits auxiliary (non-ATA) token accounts, so resolve via `getTokenAccountsByOwner` and prefer the first account with balance; must be passed writable |
 | 10 | token_program | R | `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb` |
 | 11 | rent_payer | W,S | pays channel+user rent; usually == signer |
 | 12 | system_program | R | `11111111111111111111111111111111` |

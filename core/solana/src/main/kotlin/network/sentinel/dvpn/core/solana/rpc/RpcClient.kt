@@ -84,8 +84,10 @@ open class SolanaRpcClient(
     /**
      * Fetches account info. Returns `(data, owner)` where data is
      * Base64-decoded account bytes, or `null` when the account does not exist.
+     *
+     * Open for testing: unit tests substitute a scripted implementation.
      */
-    suspend fun getAccountInfo(pubkey: Pubkey): Pair<ByteArray?, Pubkey>? {
+    open suspend fun getAccountInfo(pubkey: Pubkey): Pair<ByteArray?, Pubkey>? {
         val response = rpcCall(
             "getAccountInfo",
             buildJsonArray {
