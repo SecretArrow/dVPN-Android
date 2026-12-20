@@ -141,42 +141,69 @@ class AppNavigationE2eTest {
     }
 
     /**
-     * Regression test for the dead-lock bug: after creating a wallet and
-     * locking it (equivalent to an app restart with the wallet stored),
-     * the Wallet tab must show the LOCKED state with an unlock action —
-     * not the "no wallet" hero. Before the fix this rendered NoWallet and
-     * every Connect tap silently failed.
+     * Regression test for the dead-lock bug: a wallet that exists on device
+     * but is locked (equivalent to an app restart) must show the LOCKED
+     * state with an unlock action — not the "no wallet" hero. Before the
+     * fix this rendered NoWallet and every Connect tap silently failed.
+     *
+     * The wallet-create journey is walked only when no wallet exists yet
+     * (fresh install); otherwise the emulator may already hold a wallet
+     * from an earlier test in the same instrumentation run, in which case
+     * the screen starts on the mnemonic or wallet view.
      */
     @Test
     fun lockedWalletShowsUnlockEntryNotCreateWallet() {
         awaitText("Dashboard")
-
-        // Create a wallet through the real UI (fresh install state).
         firstWithText("Wallet").performClick()
         composeRule.waitForIdle()
-        firstWithText("Create wallet").performClick()
-        composeRule.waitForIdle()
 
-        // The create flow needs the name/confirmation form — walk it until
-        // the wallet view or its lock button is available. Accept either the
-        // created wallet view or the mnemonic screen; both prove a wallet
-        // exists on device.
-        awaitAnyText("Write down your seed phrase", "Lock wallet", "SOL")
-
-        // Lock via the wallet view's lock action when present.
-        val lockButtons = composeRule.onAllNodesWithText("Lock wallet", substring = false)
-        if (lockButtons.fetchSemanticsNodes().isNotEmpty()) {
-            lockButtons.onFirst().performClick()
+        val createEntry = composeRule.onAllNodesWithText("Create wallet", substring = false)
+        if (createEntry.fetchSemanticsNodes().isEmpty()) {
+            // A wallet already exists from a previous test: the screen is on
+            // the mnemonic reveal or the wallet view. Dismiss the one-time
+            // mnemonic screen if present so "Lock wallet" is reachable.
+            val savedCheck = composeRule
+                .onAllNodesWithText("I've saved my seed phrase in a safe place", substring = false)
+            if (savedCheck.fetchSemanticsNodes().isNotEmpty()) {
+                savedCheck.onFirst().performClick()
+                composeRule.waitForIdle()
+                val done = composeRule.onAllNodesWithText("Done", substring = false)
+                if (done.fetchSemanticsNodes().isNotEmpty()) {
+                    done.onFirst().performClick()
+                    composeRule.waitForIdle()
+                }
+            }
+        } else {
+            // Fresh install: create the wallet through the real UI.
+            createEntry.onFirst().performClick()
             composeRule.waitForIdle()
+            awaitAnyText("Write down your seed phrase", "Lock wallet", "SOL")
+            // Confirm the mnemonic screen to reach the wallet view.
+            val savedCheck = composeRule
+                .onAllNodesWithText("I've saved my seed phrase in a safe place", substring = false)
+            if (savedCheck.fetchSemanticsNodes().isNotEmpty()) {
+                savedCheck.onFirst().performClick()
+                composeRule.waitForIdle()
+                val done = composeRule.onAllNodesWithText("Done", substring = false)
+                if (done.fetchSemanticsNodes().isNotEmpty()) {
+                    done.onFirst().performClick()
+                    composeRule.waitForIdle()
+                }
+            }
         }
+
+        // Lock via the wallet view's lock action.
+        awaitText("Lock wallet")
+        firstWithText("Lock wallet").performClick()
+        composeRule.waitForIdle()
 
         // THE assertion: the locked state renders with an unlock action.
         awaitText("Unlock wallet")
         firstWithText("Unlock wallet").assertIsDisplayed()
-        // And it must NOT offer the fresh-install create/import hero.
-        val createButtons = composeRule.onAllNodesWithText("Create wallet", substring = false)
+        // And it must NOT fall back to the fresh-install create hero.
+        val createAfterLock = composeRule.onAllNodesWithText("Create wallet", substring = false)
         composeRule.waitUntil(timeoutMillis = 10_000) {
-            createButtons.fetchSemanticsNodes().isEmpty()
+            createAfterLock.fetchSemanticsNodes().isEmpty()
         }
     }
 }
