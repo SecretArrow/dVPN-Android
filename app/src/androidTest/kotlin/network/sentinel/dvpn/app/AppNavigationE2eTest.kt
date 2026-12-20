@@ -2,6 +2,7 @@ package network.sentinel.dvpn.app
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
@@ -192,9 +193,17 @@ class AppNavigationE2eTest {
             }
         }
 
-        // Lock via the wallet view's lock action.
-        awaitText("Lock wallet")
-        firstWithText("Lock wallet").performClick()
+        // Lock via the wallet view's lock icon (contentDescription, no text).
+        composeRule.waitUntil(timeoutMillis = 90_000) {
+            try {
+                composeRule.onAllNodesWithContentDescription("Lock wallet", substring = false)
+                    .fetchSemanticsNodes().isNotEmpty()
+            } catch (e: IllegalStateException) {
+                false
+            }
+        }
+        composeRule.onAllNodesWithContentDescription("Lock wallet", substring = false)
+            .onFirst().performClick()
         composeRule.waitForIdle()
 
         // THE assertion: the locked state renders with an unlock action.
