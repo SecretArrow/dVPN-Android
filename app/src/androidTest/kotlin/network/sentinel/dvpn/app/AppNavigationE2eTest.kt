@@ -158,38 +158,52 @@ class AppNavigationE2eTest {
         firstWithText("Wallet").performClick()
         composeRule.waitForIdle()
 
+        // The wallet may already be LOCKED (an earlier test in this run
+        // created a wallet; each test starts a fresh activity = fresh app
+        // process semantics for the in-memory secrets). In that case the
+        // Locked state — the very thing this test protects — is already
+        // on screen.
+        val unlockAlready = composeRule.onAllNodesWithText("Unlock wallet", substring = false)
         val createEntry = composeRule.onAllNodesWithText("Create wallet", substring = false)
-        if (createEntry.fetchSemanticsNodes().isEmpty()) {
-            // A wallet already exists from a previous test: the screen is on
-            // the mnemonic reveal or the wallet view. Dismiss the one-time
-            // mnemonic screen if present so "Lock wallet" is reachable.
-            val savedCheck = composeRule
-                .onAllNodesWithText("I've saved my seed phrase in a safe place", substring = false)
-            if (savedCheck.fetchSemanticsNodes().isNotEmpty()) {
-                savedCheck.onFirst().performClick()
-                composeRule.waitForIdle()
-                val done = composeRule.onAllNodesWithText("Done", substring = false)
-                if (done.fetchSemanticsNodes().isNotEmpty()) {
-                    done.onFirst().performClick()
-                    composeRule.waitForIdle()
-                }
+        composeRule.waitUntil(timeoutMillis = 30_000) {
+            try {
+                unlockAlready.fetchSemanticsNodes().isNotEmpty() ||
+                    createEntry.fetchSemanticsNodes().isNotEmpty() ||
+                    composeRule.onAllNodesWithContentDescription("Lock wallet", substring = false)
+                        .fetchSemanticsNodes().isNotEmpty() ||
+                    composeRule.onAllNodesWithText(
+                        "Write down your seed phrase",
+                        substring = false,
+                    ).fetchSemanticsNodes().isNotEmpty()
+            } catch (e: IllegalStateException) {
+                false
             }
-        } else {
+        }
+
+        if (unlockAlready.fetchSemanticsNodes().isNotEmpty()) {
+            // Wallet exists and is already locked — assert directly.
+            firstWithText("Unlock wallet").assertIsDisplayed()
+            return
+        }
+
+        if (createEntry.fetchSemanticsNodes().isNotEmpty()) {
             // Fresh install: create the wallet through the real UI.
             createEntry.onFirst().performClick()
             composeRule.waitForIdle()
             awaitAnyText("Write down your seed phrase", "Lock wallet", "SOL")
-            // Confirm the mnemonic screen to reach the wallet view.
-            val savedCheck = composeRule
-                .onAllNodesWithText("I've saved my seed phrase in a safe place", substring = false)
-            if (savedCheck.fetchSemanticsNodes().isNotEmpty()) {
-                savedCheck.onFirst().performClick()
+        }
+
+        // Dismiss the one-time mnemonic screen when present so the wallet
+        // view (with its lock action) is reachable.
+        val savedCheck = composeRule
+            .onAllNodesWithText("I've saved my seed phrase in a safe place", substring = false)
+        if (savedCheck.fetchSemanticsNodes().isNotEmpty()) {
+            savedCheck.onFirst().performClick()
+            composeRule.waitForIdle()
+            val done = composeRule.onAllNodesWithText("Done", substring = false)
+            if (done.fetchSemanticsNodes().isNotEmpty()) {
+                done.onFirst().performClick()
                 composeRule.waitForIdle()
-                val done = composeRule.onAllNodesWithText("Done", substring = false)
-                if (done.fetchSemanticsNodes().isNotEmpty()) {
-                    done.onFirst().performClick()
-                    composeRule.waitForIdle()
-                }
             }
         }
 
