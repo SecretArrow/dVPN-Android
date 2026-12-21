@@ -87,6 +87,7 @@ fun WalletScreen(
     walletViewModel: WalletViewModel = hiltViewModel(),
 ) {
     val uiState by walletViewModel.uiState.collectAsStateWithLifecycle()
+    val sessionState by walletViewModel.sessionState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     // One-shot events are surfaced as a native dialog (project rule: no
@@ -172,7 +173,7 @@ fun WalletScreen(
 
         is WalletUiState.WalletView -> WalletViewContent(
             state = state.copy(
-                activeChannelPda = walletViewModel.sessionState.value.channelPda,
+                activeChannelPda = sessionState.channelPda,
             ),
             onRefresh = walletViewModel::refreshBalances,
             onLock = walletViewModel::lock,
