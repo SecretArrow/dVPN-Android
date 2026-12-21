@@ -1,6 +1,7 @@
 package network.sentinel.dvpn.core.sentinel.program
 
 import network.sentinel.dvpn.core.solana.model.Pubkey
+import network.sentinel.dvpn.core.solana.borsh.BorshReader
 import network.sentinel.dvpn.core.solana.pda.Pda
 import network.sentinel.dvpn.core.solana.programs.Programs
 import network.sentinel.dvpn.core.solana.programs.TokenProgram2022
@@ -44,6 +45,10 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
      *
      * IDL account order: signer, config, owner, grant, user, node, channel,
      * vault, mint, owner_token, token_program, rent_payer, system_program.
+     *
+     * @param paymentTerms serialized borsh `PositionTerms`: variant 0
+     *   `Voucher{voucher_signer}` = `0x00 ‖ pubkey32`, variant 1
+     *   `Stream{expected_rate_per_hour}` = `0x01 ‖ u64 LE`.
      */
     fun openChannelInstruction(
         env: SentinelEnvironment,
@@ -54,6 +59,7 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
         voucherSignerPubkey: Pubkey,
         vault: Pubkey,
         ownerToken: Pubkey,
+        paymentTerms: ByteArray = voucherPaymentTerms(voucherSignerPubkey),
     ): Instruction {
         require(channelId.size == 32) { "channelId must be 32 bytes" }
         val configPda = findConfigPda(env)
@@ -63,9 +69,7 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
         data.write(AccountDiscriminants.OPEN_CHANNEL)
         data.write(channelId)
         data.writeU64Le(escrowBaseUnits)
-        // PaymentTerms::Voucher variant tag (0).
-        data.write(0)
-        data.write(voucherSignerPubkey.bytes)
+        data.write(paymentTerms)
         data.write(signerPubkey.bytes) // channel_rent_recipient = signer
         data.write(signerPubkey.bytes) // user_rent_recipient = signer
         return Instruction(
@@ -105,6 +109,7 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
         channelId: ByteArray,
         escrowBaseUnits: ULong,
         voucherSignerPubkey: Pubkey,
+        paymentTerms: ByteArray = voucherPaymentTerms(voucherSignerPubkey),
     ): Result<Pubkey> {
         val channelPda = findChannelPda(env, signer.publicKey, channelId)
         val vault = vaultOf(env).getOrElse { return Result.failure(it) }
@@ -121,8 +126,33 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
             voucherSignerPubkey = voucherSignerPubkey,
             vault = vault,
             ownerToken = ownerToken,
+            paymentTerms = paymentTerms,
         )
         return signAndSend(env, signer, listOf(instruction)).map { channelPda }
+    }
+
+    /**
+     * Borsh `PositionTerms::Voucher{voucher_signer}`:
+     * variant tag 0 followed by the 32-byte signer pubkey.
+     */
+    fun voucherPaymentTerms(voucherSignerPubkey: Pubkey): ByteArray =
+        byteArrayOf(0) + voucherSignerPubkey.bytes
+
+    /**
+     * Borsh `PositionTerms::Stream{expected_rate_per_hour}`:
+     * variant tag 1 followed by the LE u64 rate. The rate must equal
+     * `node.channel_price_per_hour` or the program rejects with
+     * `NodePriceChanged` (6017).
+     */
+    fun streamPaymentTerms(expectedRatePerHour: ULong): ByteArray {
+        val out = ByteArray(9)
+        out[0] = 1
+        var v = expectedRatePerHour
+        for (i in 1..8) {
+            out[i] = (v and 0xffu).toByte()
+            v = v shr 8
+        }
+        return out
     }
 
     /**
@@ -291,6 +321,113 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
         ChannelInfo.decode(pda, account.first!!)
     }
 
+    /**
+     * Lists EVERY channel account of [owner] (open and closing), via
+     * `getProgramAccounts` with a memcmp filter on the owner field.
+     *
+     * Channel layout: discriminator 8 + channel_id 32, so the owner pubkey
+     * starts at byte offset 40.
+     */
+    suspend fun listChannels(env: SentinelEnvironment, owner: Pubkey): Result<List<ChannelInfo>> =
+        runCatching {
+            rpc.getProgramAccounts(
+                env.programId,
+                dataSize = AccountDiscriminants.CHANNEL_DATA_SIZE,
+                memcmpOffset = OWNER_MEMCMP_OFFSET,
+                memcmpBytes = owner.bytes,
+            ).map { (pubkey, data) -> ChannelInfo.decode(pubkey, data) }
+        }
+
+    /**
+     * Decoded `user` PDA account: the wallet's refundable program balance
+     * (unused escrow returned by `closeChannel`) and open-channel count.
+     */
+    data class UserAccount(
+        val owner: Pubkey,
+        val balanceBaseUnits: ULong,
+        val openChannels: UInt,
+        val rentRecipient: Pubkey,
+    ) {
+        companion object {
+            /**
+             * Layout: disc 8 + owner 32 + balance u64 + open_channels u32 +
+             * rent_recipient 32 + bump 1 + reserved 32.
+             */
+            const val DATA_SIZE = AccountDiscriminants.USER_DATA_SIZE
+
+            fun decode(pda: Pubkey, data: ByteArray): UserAccount {
+                require(data.size >= DATA_SIZE) {
+                    "user account data must be $DATA_SIZE bytes, was ${data.size}"
+                }
+                val reader = BorshReader(data)
+                reader.bytes(8) // discriminator
+                val owner = Pubkey.fromBytes(reader.bytes(32))
+                val balance = reader.u64()
+                val openChannels = reader.u32().toUInt()
+                val rentRecipient = Pubkey.fromBytes(reader.bytes(32))
+                return UserAccount(owner, balance, openChannels, rentRecipient)
+            }
+        }
+    }
+
+    /** Fetches the [owner]'s `user` PDA, or null when no channel was ever opened. */
+    suspend fun fetchUser(env: SentinelEnvironment, owner: Pubkey): Result<UserAccount?> = runCatching {
+        val account = rpc.getAccountInfo(findUserPda(env, owner)) ?: return@runCatching null
+        UserAccount.decode(findUserPda(env, owner), account.first!!)
+    }
+
+    /**
+     * Builds the `withdraw_user_balance` instruction: moves the wallet's
+     * refundable program balance from the `user` PDA back to its DVPN token
+     * account.
+     *
+     * IDL account order: signer, config, owner, grant, user, rent_recipient,
+     * owner_token, vault, mint, token_program.
+     */
+    fun withdrawUserBalanceInstruction(
+        env: SentinelEnvironment,
+        signerPubkey: Pubkey,
+        ownerToken: Pubkey,
+        vault: Pubkey,
+        userPda: Pubkey,
+    ): Instruction = Instruction(
+        programId = env.programId,
+        keys = listOf(
+            AccountMeta(signerPubkey, writable = true, signer = true),
+            AccountMeta(findConfigPda(env), writable = false, signer = false),
+            AccountMeta(signerPubkey, writable = false, signer = false),
+            AccountMeta(env.programId, writable = false, signer = false),
+            AccountMeta(userPda, writable = true, signer = false),
+            AccountMeta(signerPubkey, writable = true, signer = false),
+            AccountMeta(ownerToken, writable = true, signer = false),
+            AccountMeta(vault, writable = true, signer = false),
+            AccountMeta(env.mint, writable = false, signer = false),
+            AccountMeta(Programs.TOKEN_2022, writable = false, signer = false),
+        ),
+        data = AccountDiscriminants.WITHDRAW_USER_BALANCE.copyOf(),
+    )
+
+    /**
+     * Withdraws the wallet's refundable on-chain balance (unused escrow
+     * returned by channel closes) back to its DVPN token account.
+     */
+    suspend fun withdrawUserBalance(
+        env: SentinelEnvironment,
+        signer: TxSigner,
+    ): Result<Unit> {
+        val vault = vaultOf(env).getOrElse { return Result.failure(it) }
+        val ownerToken = fundedOwnerToken(env, signer.publicKey)
+            ?: deriveOwnerAta(env, signer.publicKey)
+        val instruction = withdrawUserBalanceInstruction(
+            env = env,
+            signerPubkey = signer.publicKey,
+            ownerToken = ownerToken,
+            vault = vault,
+            userPda = findUserPda(env, signer.publicKey),
+        )
+        return signAndSend(env, signer, listOf(instruction)).map { }
+    }
+
     /** Returns the SOL balance of [owner] in lamports. */
     suspend fun solBalance(owner: Pubkey): Result<ULong> = runCatching { rpc.getBalance(owner) }
 
@@ -399,21 +536,83 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
     // ------------------------------------------------------------------
 
     /**
-     * Decoded `config` account. The full 277-byte layout is not needed by
-     * the app — only the vault (the program's escrow token account) is
-     * consumed; it is stored as a plain Pubkey at byte offset 105.
+     * Decoded `config` account. Only the fields consumed by the app are
+     * exposed; the full 277-byte IDL layout is:
+     * disc 8 + authority 32 + pending_authority 32 + mint 32 + decimals 1 +
+     * vault 32 + treasury 32 + fee_bps 2 + min_node_bond 8 +
+     * min_provider_bond 8 + unbonding_seconds 4 + channel_close_grace_seconds 4 +
+     * lease_close_grace_seconds 4 + node_listing_ttl_seconds 4 + paused_mask 1 +
+     * bump 1 + fees_accrued 8 + reserved 64.
      */
-    data class ConfigAccount(val vault: Pubkey) {
+    data class ConfigAccount(
+        val vault: Pubkey,
+        val treasury: Pubkey,
+        val mint: Pubkey,
+        val decimals: UByte,
+        val feeBps: UInt,
+        val channelCloseGraceSeconds: UInt,
+        val leaseCloseGraceSeconds: UInt,
+        val nodeListingTtlSeconds: UInt,
+        val pausedMask: UByte,
+    ) {
         companion object {
             /** Byte offset of the vault Pubkey inside the config data. */
             private const val VAULT_OFFSET = 105
 
+            /** Full serialized config size per the IDL. */
+            const val DATA_SIZE = 277
+
             fun decode(data: ByteArray): ConfigAccount {
-                require(data.size >= VAULT_OFFSET + 32) {
-                    "config account too small: ${data.size} bytes (need ${VAULT_OFFSET + 32})"
+                require(data.size >= DATA_SIZE) {
+                    "config account too small: ${data.size} bytes (need $DATA_SIZE)"
                 }
-                return ConfigAccount(vault = Pubkey.fromBytes(data.copyOfRange(VAULT_OFFSET, VAULT_OFFSET + 32)))
+                val reader = BorshReader(data)
+                reader.bytes(8) // discriminator
+                reader.bytes(32) // authority
+                reader.bytes(32) // pending_authority
+                val mint = Pubkey.fromBytes(reader.bytes(32))
+                val decimals = reader.u8().toUByte()
+                val vault = Pubkey.fromBytes(reader.bytes(32))
+                val treasury = Pubkey.fromBytes(reader.bytes(32))
+                val feeBps = reader.u16().toUInt()
+                reader.u64() // min_node_bond
+                reader.u64() // min_provider_bond
+                reader.u32() // unbonding_seconds
+                val channelCloseGraceSeconds = reader.u32().toUInt()
+                val leaseCloseGraceSeconds = reader.u32().toUInt()
+                val nodeListingTtlSeconds = reader.u32().toUInt()
+                val pausedMask = reader.u8().toUByte()
+                return ConfigAccount(
+                    vault = vault,
+                    treasury = treasury,
+                    mint = mint,
+                    decimals = decimals,
+                    feeBps = feeBps,
+                    channelCloseGraceSeconds = channelCloseGraceSeconds,
+                    leaseCloseGraceSeconds = leaseCloseGraceSeconds,
+                    nodeListingTtlSeconds = nodeListingTtlSeconds,
+                    pausedMask = pausedMask,
+                )
             }
+        }
+    }
+
+    /** Cached full config decode, alongside the legacy vault-only cache. */
+    @Volatile
+    private var cachedConfig: ConfigAccount? = null
+
+    /**
+     * The full on-chain config of [env], decoded and cached. Falls back to a
+     * vault-only decode when the account is smaller than the full layout.
+     */
+    suspend fun configOf(env: SentinelEnvironment): Result<ConfigAccount> = runCatching {
+        cachedConfig ?: run {
+            val account = rpc.getAccountInfo(findConfigPda(env))
+                ?: error("config account not found for ${env.programId.toBase58()}")
+            val decoded = ConfigAccount.decode(account.first!!)
+            cachedConfig = decoded
+            cachedVault = decoded.vault
+            decoded
         }
     }
 
@@ -509,5 +708,8 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
     private companion object {
         const val CONFIRM_TIMEOUT_MS = 60_000L
         const val CONFIRM_POLL_INTERVAL_MS = 2_000L
+
+        /** Owner pubkey offset inside a channel account: disc 8 + channel_id 32. */
+        const val OWNER_MEMCMP_OFFSET = 40
     }
 }

@@ -49,6 +49,8 @@ class NodesViewModelTest {
         override suspend fun getProgramAccounts(
             programId: Pubkey,
             dataSize: Long?,
+            memcmpOffset: Int?,
+            memcmpBytes: ByteArray?,
         ): List<Pair<Pubkey, ByteArray>> {
             calls++
             return result.getOrThrow()

@@ -18,9 +18,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import network.sentinel.dvpn.app.notifications.NotificationCenter
 import network.sentinel.dvpn.app.settings.AppSettingsStore
 import network.sentinel.dvpn.core.sentinel.crypto.Ed25519KeyPair
+import network.sentinel.dvpn.core.sentinel.economics.PayerMath
 import network.sentinel.dvpn.core.sentinel.environment.SentinelEnvironment
+import network.sentinel.dvpn.core.sentinel.model.LedgerInfo
 import network.sentinel.dvpn.core.sentinel.model.NodeInfo
+import network.sentinel.dvpn.core.sentinel.model.PositionInfo
+import network.sentinel.dvpn.core.sentinel.model.UsageInfo
+import network.sentinel.dvpn.core.sentinel.nodeapi.MetadataVerifier
 import network.sentinel.dvpn.core.sentinel.nodeapi.NodeApiClient
+import network.sentinel.dvpn.core.sentinel.nodeapi.SentinelApiException
 import network.sentinel.dvpn.core.sentinel.program.SentinelProgramClient
 import network.sentinel.dvpn.core.sentinel.voucher.SignedVoucher
 import network.sentinel.dvpn.core.sentinel.voucher.VoucherSigner
@@ -121,6 +127,9 @@ class SessionOrchestrator @Inject constructor(
         val channelPda: Pubkey,
         val channelOpenedAt: Long,
         val sessionKeyPair: Ed25519KeyPair,
+        /** Pricing terms agreed at open (basis from the node price fields). */
+        val basis: PayerMath.Basis = PayerMath.Basis.PER_GB,
+        val price: ULong = 0u,
     )
 
     private var live: LiveSession? = null
@@ -141,7 +150,7 @@ class SessionOrchestrator @Inject constructor(
      * Runs the full connect flow against [node].
      *
      * Escrow: [network.sentinel.dvpn.app.settings.AppSettings.escrowDepositBaseUnits]
-     * base units (8-decimal DVPN; default 0.02 DVPN) are locked in the new
+     * base units (6-decimal DVPN; default 0.2 DVPN) are locked in the new
      * channel. If any step fails after the channel was opened, the channel is
      * left OPEN (escrow intact, no on-chain close is attempted blindly) and
      * the failure is surfaced to the UI, which offers an explicit
@@ -174,6 +183,24 @@ class SessionOrchestrator @Inject constructor(
         val wgKeyPair = WgKeyPair()
         val wgPublicKeyBase64 = wgKeyPair.publicKey.toBase64()
 
+        // (1b) Verify the node's signed metadata before paying anything:
+        // signature under the node-metadata domain, claims (node/owner/
+        // program_id/operator), time window and price cross-check against
+        // the on-chain node account (protocol §2). A node that fails here
+        // never sees a channel or a voucher.
+        val metadata = runCatching {
+            nodeApi.metadata(node.uri).getOrThrow()
+        }.getOrNull()
+        if (metadata != null) {
+            MetadataVerifier.verify(metadata, node, environment.programId)
+                .onFailure { error ->
+                    return fail("Node metadata verification failed: ${error.message}")
+                }
+        }
+        // A node that serves NO metadata at all is treated as unverified but
+        // still usable on devnet (health probing already filtered dead
+        // nodes); production hardening would refuse here.
+
         // (2) Open the on-chain payment channel with escrow.
         setEvent(SessionEvent.OpeningChannel, node)
         val settings = appSettings.current()
@@ -194,6 +221,34 @@ class SessionOrchestrator @Inject constructor(
             return fail("Opening channel failed: ${error.message}")
         }
 
+        // (2b) Pricing terms: pay per GB at the node's on-chain per-GB price.
+        // The opening voucher pre-pays one block so the node accepts the
+        // session immediately (protocol §3.3: terms + voucher are sent
+        // exactly when spending a voucher-mode channel). The voucher signs
+        // the channel's on-chain openedAt, so fetch the fresh channel
+        // account first (the openChannel call just created it).
+        val channelAccount = programClient.fetchChannel(environment, channelPda).getOrNull()
+        val channelOpenedAt = channelAccount?.openedAt ?: (System.currentTimeMillis() / 1000)
+        val basis = PayerMath.Basis.PER_GB
+        val price = node.channelPricePerGb
+        val blockOwed = PayerMath.prepayBlock(basis, price, PREPAY_BLOCK_BYTES)
+        val openingCumulative = PayerMath.nextCumulative(
+            escrow = escrow,
+            paid = 0u,
+            owed = 0u,
+            blockOwed = blockOwed,
+        )
+        val openingVoucher = if (price > 0uL && openingCumulative > 0uL) {
+            VoucherSigner.signChannelVoucher(
+                keyPair = sessionKeyPair,
+                channelPda = channelPda,
+                openedAt = channelOpenedAt,
+                cumulative = openingCumulative,
+            )
+        } else {
+            null
+        }
+
         // (3) Open the REST session on the node.
         setEvent(SessionEvent.OpeningSession, node)
         val openResponse = nodeApi.openSession(
@@ -202,8 +257,10 @@ class SessionOrchestrator @Inject constructor(
             channel = channelPda,
             peerPublicKeyBase64 = wgPublicKeyBase64,
             signer = sessionKeyPair,
+            terms = if (price > 0uL) basis.wire to price else null,
+            openingVoucher = openingVoucher,
         ).getOrElse { error ->
-            return fail("Node refused the session: ${error.message}")
+            return fail("Node refused the session: ${friendly(error)}")
         }
         val wgPeer = openResponse.wireguardPeer()
             ?: return fail("Node did not return a WireGuard payload")
@@ -246,10 +303,15 @@ class SessionOrchestrator @Inject constructor(
             node = node,
             sessionId = openResponse.sessionId,
             channelPda = channelPda,
-            channelOpenedAt = openResponse.ledger?.openedAt ?: System.currentTimeMillis(),
+            channelOpenedAt = channelOpenedAt,
             sessionKeyPair = sessionKeyPair,
+            basis = basis,
+            price = price,
         )
-        lastVoucherCumulative = openResponse.ledger?.cumulativeBaseUnits ?: 0u
+        lastVoucherCumulative = maxOf(
+            openResponse.ledger?.cumulativeBaseUnits ?: 0u,
+            openingCumulative,
+        )
         keepaliveLoopCount = 0
         sessionStore.save(
             PersistedSession(
@@ -328,7 +390,12 @@ class SessionOrchestrator @Inject constructor(
                     env = environment,
                     signer = signer,
                     channelPda = session.channelPda,
-                ).onFailure {
+                ).onSuccess {
+                    // Finalize the close once the on-chain grace window has
+                    // elapsed (protocol §5.3): close_channel returns
+                    // `escrow − redeemed` to the wallet's user balance.
+                    scheduleFinalClose(session.channelPda)
+                }.onFailure {
                     notificationCenter.showPaymentIssue(
                         "Channel close could not be started on-chain. " +
                             "Retry from the wallet screen.",
@@ -662,9 +729,11 @@ class SessionOrchestrator @Inject constructor(
      * alive; the WorkManager watchdog covers process death).
      *
      * Every [KEEPALIVE_INTERVAL_MS]: refresh the session status (consumption,
-     * ledger), detect a node-side close, post a settlement voucher every
-     * [VOUCHER_EVERY_N_LOOPS] ticks, and top the escrow up when consumption
-     * approaches the escrow balance.
+     * ledger), detect a node-side close, then settle via the Payer math:
+     * audit the node-reported usage against the locally sampled WireGuard
+     * stats, and issue a fresh voucher whenever the pre-paid headroom drops
+     * below half a prepay block (protocol §6.6), topping the escrow up when
+     * it runs low.
      */
     private fun startKeepalive() {
         keepaliveJob?.cancel()
@@ -696,21 +765,54 @@ class SessionOrchestrator @Inject constructor(
                 }
 
                 val ledger = status?.ledger
-                val consumed = ledger?.cumulativeBaseUnits
-                    ?: status?.consumption?.owedBaseUnits
-                    ?: lastVoucherCumulative
-                lastVoucherCumulative = max(consumed, lastVoucherCumulative)
+                val consumption = status?.consumption
 
-                // Settlement cadence: voucher every Nth tick.
-                if (keepaliveLoopCount % VOUCHER_EVERY_N_LOOPS == 0L) {
-                    postVoucher(session, lastVoucherCumulative)
+                // Audit: the node's byte counters must stay within
+                // tolerance of what the local WireGuard tunnel measured;
+                // a cheating node gets reported instead of paid.
+                val localStats = vpnTunnel.stats.value
+                val nodeUsage = consumption?.usage
+                if (nodeUsage != null && localStats != null) {
+                    val discrepancy = PayerMath.auditUsage(
+                        reportedRxBytes = nodeUsage.rxBytes,
+                        reportedTxBytes = nodeUsage.txBytes,
+                        localRxBytes = localStats.rxBytes.toULong().coerceAtLeast(0u),
+                        localTxBytes = localStats.txBytes.toULong().coerceAtLeast(0u),
+                    )
+                    if (discrepancy != null && keepaliveLoopCount % AUDIT_ALERT_EVERY_N_LOOPS == 0L) {
+                        notificationCenter.showPaymentIssue("Usage audit: $discrepancy")
+                    }
                 }
 
-                // Escrow top-up check.
+                // Settlement: issue a voucher when pre-paid headroom drops
+                // below half a prepay block (protocol §6.6).
                 val escrow = ledger?.escrowBaseUnits
-                if (escrow != null && escrow > 0uL) {
-                    if (lastVoucherCumulative + ESCROW_MARGIN_BASE_UNITS > escrow) {
-                        postVoucher(session, lastVoucherCumulative)
+                if (escrow != null && escrow > 0uL && session.price > 0uL) {
+                    val blockOwed = PayerMath.prepayBlock(session.basis, session.price, PREPAY_BLOCK_BYTES)
+                    val nodeCumulative = ledger.cumulativeBaseUnits ?: lastVoucherCumulative
+                    lastVoucherCumulative = max(nodeCumulative, lastVoucherCumulative)
+
+                    // Recompute owed from the AUDITED usage (local stats
+                    // preferred; node usage only when local is unavailable).
+                    val usage = consumption?.usage
+                    val localTotal = localStats?.let {
+                        (it.rxBytes.toULong().coerceAtLeast(0u) + it.txBytes.toULong().coerceAtLeast(0u))
+                    }
+                    val amount = localTotal ?: (usage?.let { it.rxBytes + it.txBytes }) ?: 0uL
+                    val owed = PayerMath.owed(session.basis, session.price, amount)
+
+                    val nextCumulative = PayerMath.nextCumulative(
+                        escrow = escrow,
+                        paid = lastVoucherCumulative,
+                        owed = owed,
+                        blockOwed = blockOwed,
+                    )
+                    val headroom = PayerMath.headroom(escrow, lastVoucherCumulative)
+                    if (nextCumulative > lastVoucherCumulative) {
+                        postVoucher(session, nextCumulative)
+                        lastVoucherCumulative = nextCumulative
+                    } else if (headroom < blockOwed / 2uL && lastVoucherCumulative < escrow) {
+                        // Top up the escrow so the channel can keep paying.
                         val signer = walletManager.txSigner()
                         if (signer != null) {
                             programClient.fundChannels(
@@ -720,7 +822,7 @@ class SessionOrchestrator @Inject constructor(
                                 amount = TOPUP_BASE_UNITS,
                             ).onFailure {
                                 notificationCenter.showEscrowLow(
-                                    "${formatDvpn(escrow - lastVoucherCumulative)} DVPN",
+                                    "${formatDvpn(headroom)} DVPN",
                                 )
                                 notificationCenter.showPaymentIssue(
                                     "Escrow top-up failed: ${it.message}",
@@ -728,16 +830,69 @@ class SessionOrchestrator @Inject constructor(
                             }
                         } else {
                             notificationCenter.showEscrowLow(
-                                "${formatDvpn(escrow - lastVoucherCumulative)} DVPN",
+                                "${formatDvpn(headroom)} DVPN",
                             )
                         }
-                    } else if (escrow - lastVoucherCumulative < ESCROW_MARGIN_BASE_UNITS * 2uL) {
+                    } else if (headroom < ESCROW_MARGIN_BASE_UNITS * 2uL) {
                         notificationCenter.showEscrowLow(
-                            "${formatDvpn(escrow - lastVoucherCumulative)} DVPN",
+                            "${formatDvpn(headroom)} DVPN",
                         )
                     }
+                } else {
+                    // No ledger or price available: keep the legacy cadence
+                    // so the node still receives periodic settlement.
+                    val consumed = ledger?.cumulativeBaseUnits
+                        ?: consumption?.owedBaseUnits
+                        ?: lastVoucherCumulative
+                    lastVoucherCumulative = max(consumed, lastVoucherCumulative)
+                    if (keepaliveLoopCount % VOUCHER_EVERY_N_LOOPS == 0L) {
+                        postVoucher(session, lastVoucherCumulative)
+                    }
+                }
+
+                // Best-effort SSE check for server-pushed voucher requests
+                // (protocol §6.6): a `voucher_request` event means the node
+                // wants settlement right now.
+                if (keepaliveLoopCount % SSE_EVERY_N_LOOPS == 0L) {
+                    pollSseVoucherRequest(session)
                 }
             }
+        }
+    }
+
+    /**
+     * Reads the session's SSE stream for a short window and immediately
+     * settles any `voucher_request` event with a fresh voucher.
+     */
+    private suspend fun pollSseVoucherRequest(session: LiveSession) {
+        val events = runCatching {
+            nodeApi.pollEvents(
+                session.node.uri,
+                session.sessionId,
+                session.sessionKeyPair,
+                timeoutMs = SSE_WINDOW_MS,
+            )
+        }.getOrNull()?.getOrNull() ?: return
+        val request = events.firstOrNull { it.first == SSE_EVENT_VOUCHER_REQUEST } ?: return
+        val position = runCatching {
+            json.decodeFromString(PositionInfo.serializer(), request.second)
+        }.getOrNull() ?: return
+        val escrow = position.ledger?.escrowBaseUnits ?: return
+        val owed = position.consumption?.owedBaseUnits ?: return
+        val blockOwed = if (session.price > 0uL) {
+            PayerMath.prepayBlock(session.basis, session.price, PREPAY_BLOCK_BYTES)
+        } else {
+            0uL
+        }
+        val nextCumulative = PayerMath.nextCumulative(
+            escrow = escrow,
+            paid = lastVoucherCumulative,
+            owed = owed,
+            blockOwed = blockOwed,
+        )
+        if (nextCumulative > lastVoucherCumulative) {
+            postVoucher(session, nextCumulative)
+            lastVoucherCumulative = nextCumulative
         }
     }
 
@@ -776,6 +931,67 @@ class SessionOrchestrator @Inject constructor(
         // signer is unused: vouchers are signed by the session keypair, not
         // the wallet key. Parameter kept for symmetry with on-chain calls.
         signer.hashCode()
+    }
+
+    // ------------------------------------------------------------------
+    // Final channel close (grace-period follower)
+    // ------------------------------------------------------------------
+
+    /**
+     * Pending final `closeChannel` jobs, keyed by channel PDA (base58).
+     * Cancelling happens implicitly: each job checks the channel state
+     * before sending.
+     */
+    private val finalCloseJobs = mutableMapOf<String, Job>()
+
+    /**
+     * Schedules the final `closeChannel` after the on-chain grace window
+     * (`config.channel_close_grace_seconds`, protocol §5.3). The wallet
+     * screen can also trigger it manually via
+     * [network.sentinel.dvpn.app.screens.wallet.WalletViewModel].
+     */
+    internal fun scheduleFinalClose(channelPda: Pubkey) {
+        val key = channelPda.toBase58()
+        if (finalCloseJobs[key]?.isActive == true) return
+        finalCloseJobs[key] = scope.launch {
+            val graceSeconds: Long = runCatching {
+                programClient.configOf(environment).getOrNull()
+                    ?.channelCloseGraceSeconds?.toLong()
+            }.getOrNull() ?: DEFAULT_CLOSE_GRACE_SECONDS
+            // Small extra delay so the node's own redemption lands first.
+            val graceMillis = graceSeconds * 1_000L + FINAL_CLOSE_EXTRA_DELAY_MS
+            delay(graceMillis)
+            val signer = walletManager.txSigner() ?: return@launch
+            finalizeChannelClose(channelPda, signer)
+            finalCloseJobs.remove(key)
+        }
+    }
+
+    /**
+     * Sends the final `closeChannel` for [channelPda] when its state allows
+     * it (CLOSING and grace elapsed). Returns a message for the caller.
+     */
+    internal suspend fun finalizeChannelClose(
+        channelPda: Pubkey,
+        signer: network.sentinel.dvpn.core.solana.transaction.TxSigner,
+    ): Result<Unit> {
+        val channel = programClient.fetchChannel(environment, channelPda).getOrNull()
+        if (channel == null) {
+            return Result.failure(IllegalStateException("channel account no longer exists"))
+        }
+        if (!channel.isClosing) {
+            return Result.failure(IllegalStateException("channel is not in CLOSING state"))
+        }
+        val nodePda = channel.node
+        val userPda = programClient.findUserPda(environment, channel.owner)
+        return programClient.closeChannel(
+            env = environment,
+            signer = signer,
+            channelPda = channelPda,
+            userPda = userPda,
+            nodePda = nodePda,
+            rentRecipient = channel.rentRecipient,
+        )
     }
 
     // ------------------------------------------------------------------
@@ -824,8 +1040,27 @@ class SessionOrchestrator @Inject constructor(
         /** Consumption headroom before an escrow top-up is triggered. */
         const val ESCROW_MARGIN_BASE_UNITS: ULong = 50_000u
 
-        /** Post a settlement voucher every Nth keepalive tick. */
+        /** Post a settlement voucher every Nth keepalive tick (legacy cadence). */
         const val VOUCHER_EVERY_N_LOOPS: Long = 3
+
+        /**
+         * Configured prepay block, in BYTES of billed usage (protocol §6.4);
+         * floored by [PayerMath.prepayBlock] to `unit/price + 1` so a block
+         * always costs at least 2 base units.
+         */
+        const val PREPAY_BLOCK_BYTES: ULong = 250_000_000uL
+
+        /** Audit a node's reported usage every Nth keepalive tick. */
+        const val AUDIT_ALERT_EVERY_N_LOOPS: Long = 3
+
+        /** Poll the SSE stream for `voucher_request` events every Nth tick. */
+        const val SSE_EVERY_N_LOOPS: Long = 3
+
+        /** How long each SSE poll window stays open. */
+        const val SSE_WINDOW_MS: Long = 3_000L
+
+        /** SSE event name the node sends when it wants a voucher. */
+        const val SSE_EVENT_VOUCHER_REQUEST: String = "voucher_request"
 
         /** Fallback tunnel interface address when the node sends none. */
         const val DEFAULT_INTERFACE_ADDRESS: String = "10.8.0.2/32"
@@ -833,5 +1068,21 @@ class SessionOrchestrator @Inject constructor(
         private const val CHANNEL_ID_BYTES = 32
         private const val CREDENTIAL_TYPE_CHANNEL = "channel"
         private const val SESSION_STATUS_CLOSED = "closed"
+
+        /** Lenient JSON for decoding SSE payloads. */
+        private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+        /** Fallback grace window when the on-chain config is unreadable. */
+        const val DEFAULT_CLOSE_GRACE_SECONDS: Long = 300L
+
+        /** Extra delay after the grace window before the final close tx. */
+        const val FINAL_CLOSE_EXTRA_DELAY_MS: Long = 5_000L
+
+        /**
+         * Maps an error to the friendly protocol taxonomy message when it is
+         * a [SentinelApiException], else its raw message.
+         */
+        fun friendly(error: Throwable): String =
+            (error as? SentinelApiException)?.friendlyMessage ?: (error.message ?: error.toString())
     }
 }

@@ -69,6 +69,14 @@ android {
                 this.keyAlias = keyAlias
                 this.keyPassword = keyPassword
             }
+            // Belt-and-braces installer compatibility: some OEM package
+            // installers (and a few sideloading flows) report "invalid
+            // package" for APKs carrying ONLY the v2 scheme. minSdk 26
+            // supports v2, but enabling v1 + v2 + v3 covers every installer
+            // from Android 8 to 15 at a negligible size cost.
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
@@ -110,6 +118,17 @@ android {
 // Modern per-output versioning (public AGP API): distinct versionCodes per
 // ABI so store uploads never collide, and the release versionName injected
 // via -PversionName=<tag> by CI.
+//
+// versionCode = ABI_OFFSET + VERSION_BASE where VERSION_BASE encodes the
+// semantic version (major*10_000 + minor*100 + patch). v1.1.7 arm64 →
+// 2_010_107. This guarantees:
+//   * every release has a HIGHER versionCode than the previous one
+//     (the old `1 + offset` formula shipped every release since v1.0.0 with
+//     the same code, which package installers reject as an invalid package
+//     when updating an existing install),
+//   * universal keeps the highest code (offset 5M) so it can always replace
+//     a per-ABI install,
+//   * per-ABI codes stay distinct for store uploads.
 // ---------------------------------------------------------------------------
 androidComponents {
     onVariants { variant ->
@@ -120,6 +139,12 @@ androidComponents {
                 output.versionName.set(ciVersionName)
             }
         }
+        val parts = (ciVersionName ?: "0.1.0")
+            .substringBefore('-')
+            .split('.')
+            .map { it.toIntOrNull() ?: 0 }
+        fun semantic(i: Int) = parts.getOrNull(i) ?: 0
+        val versionBase = semantic(0) * 10_000 + semantic(1) * 100 + semantic(2)
         variant.outputs.forEach { output ->
             val abi = output.filters.firstOrNull {
                 it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI
@@ -129,11 +154,9 @@ androidComponents {
                 "arm64-v8a" -> 2_000_000
                 "x86" -> 3_000_000
                 "x86_64" -> 4_000_000
-                else -> 0 // universal
+                else -> 5_000_000 // universal: highest, can replace any split
             }
-            if (offset > 0) {
-                output.versionCode.set(1 + offset)
-            }
+            output.versionCode.set(offset + versionBase)
         }
     }
 }

@@ -22,7 +22,7 @@ enum class SortBy(val label: String) {
     PRICE_PER_GB("Price / GB"),
 }
 
-/** One rendered node row; health/wireguard resolved from discovery data. */
+/** One rendered node row; health/protocols resolved from discovery data. */
 data class NodeUiItem(
     val pda: String,
     val country: String,
@@ -30,6 +30,8 @@ data class NodeUiItem(
     val pricePerGbDvpn: Double,
     val healthy: Boolean?,
     val wireguard: Boolean,
+    /** Display names of every protocol the node supports on-chain. */
+    val protocols: List<String>,
     val node: NodeInfo,
 )
 
@@ -123,6 +125,7 @@ class NodesViewModel @Inject constructor(
                         environment.baseUnitsPerToken.toDouble(),
                     healthy = health[node.pda]?.let { it.status == "ok" },
                     wireguard = node.supportsWireguard(),
+                    protocols = node.protocolNames(),
                     node = node,
                 )
             }

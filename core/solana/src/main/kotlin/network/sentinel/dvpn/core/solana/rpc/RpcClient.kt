@@ -107,7 +107,10 @@ open class SolanaRpcClient(
 
     /**
      * Fetches all accounts owned by [programId], optionally filtered by exact
-     * data size. Returns `(pubkey, decodedData)` pairs.
+     * data size and/or a memcmp byte filter.
+     *
+     * @param memcmpOffset byte offset into the account data for the filter.
+     * @param memcmpBytes the exact bytes that must appear at [memcmpOffset].
      *
      * Open for testing: unit tests substitute a scripted implementation
      * instead of a live HTTP endpoint.
@@ -115,7 +118,12 @@ open class SolanaRpcClient(
     open suspend fun getProgramAccounts(
         programId: Pubkey,
         dataSize: Long? = null,
+        memcmpOffset: Int? = null,
+        memcmpBytes: ByteArray? = null,
     ): List<Pair<Pubkey, ByteArray>> {
+        require(memcmpOffset == null == (memcmpBytes == null)) {
+            "memcmpOffset and memcmpBytes must be given together"
+        }
         val response = rpcCall(
             "getProgramAccounts",
             buildJsonArray {
@@ -123,19 +131,35 @@ open class SolanaRpcClient(
                 add(
                     buildJsonObject {
                         put("encoding", "base64")
-                        if (dataSize != null) {
+                        if (dataSize != null || memcmpBytes != null) {
                             put(
                                 "filters",
                                 buildJsonArray {
-                                    add(
-                                        buildJsonObject {
-                                            put("dataSize", dataSize)
-                                        }
-                                    )
+                                    if (dataSize != null) {
+                                        add(
+                                            buildJsonObject {
+                                                put("dataSize", dataSize)
+                                            },
+                                        )
+                                    }
+                                    if (memcmpBytes != null) {
+                                        add(
+                                            buildJsonObject {
+                                                put("memcmp", buildJsonObject {
+                                                    put("offset", memcmpOffset!!)
+                                                    put(
+                                                        "bytes",
+                                                        Base64.getEncoder()
+                                                            .encodeToString(memcmpBytes),
+                                                    )
+                                                })
+                                            },
+                                        )
+                                    }
                                 },
                             )
                         }
-                    }
+                    },
                 )
             },
         )

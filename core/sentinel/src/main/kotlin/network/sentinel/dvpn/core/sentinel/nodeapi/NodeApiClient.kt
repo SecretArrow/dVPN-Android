@@ -17,7 +17,9 @@ import network.sentinel.dvpn.core.sentinel.model.OpenSessionResponse
 import network.sentinel.dvpn.core.sentinel.model.PeerRequestBody
 import network.sentinel.dvpn.core.sentinel.model.CredentialBody
 import network.sentinel.dvpn.core.sentinel.model.SessionStatusResponse
+import network.sentinel.dvpn.core.sentinel.model.SessionTermsBody
 import network.sentinel.dvpn.core.sentinel.model.SignedMetadataEnvelope
+import network.sentinel.dvpn.core.sentinel.model.PositionInfo
 import network.sentinel.dvpn.core.sentinel.model.VoucherBody
 import network.sentinel.dvpn.core.sentinel.model.VoucherRequestBody
 import network.sentinel.dvpn.core.sentinel.voucher.SignedVoucher
@@ -45,7 +47,39 @@ class SentinelApiException(
     val httpStatus: Int,
     val code: String?,
     message: String,
-) : Exception(message)
+) : Exception(message) {
+
+    /**
+     * Human-friendly, non-technical explanation of the failure, mapped from
+     * the protocol error taxonomy (§8): HTTP status + machine code.
+     */
+    val friendlyMessage: String
+        get() = when {
+            httpStatus == 400 && code == "invalid_voucher_signature" ->
+                "The node rejected the payment voucher signature"
+            httpStatus == 400 && code == "voucher_exceeds_escrow" ->
+                "Payment voucher exceeds the locked escrow"
+            httpStatus == 400 && code == "terms_rejected" ->
+                "The node rejected the agreed pricing terms"
+            httpStatus == 401 ->
+                "The node did not accept this session key (unauthorized)"
+            httpStatus == 402 ->
+                "Not enough locked funds for this session (payment required)"
+            httpStatus == 404 && code == "channel_not_open" ->
+                "This channel is no longer open on the node"
+            httpStatus == 404 ->
+                "The session or channel was not found on the node"
+            httpStatus == 409 && code == "peer_limit_reached" ->
+                "The node is at full capacity — try another node"
+            httpStatus == 409 && code == "channel_node_stale" ->
+                "The node restarted and this channel is stale — a new channel is needed"
+            httpStatus == 429 ->
+                "The node is rate limiting requests — retrying shortly"
+            httpStatus >= 500 ->
+                "The node had an internal error — try again or pick another node"
+            else -> message ?: "node request failed (HTTP $httpStatus)"
+        }
+}
 
 /**
  * HTTP client for the Sentinel node REST API (`/v1/health`, `/v1/metadata`,
@@ -150,6 +184,8 @@ class NodeApiClient(
      * @param credentialType "channel" for on-chain channels or "voucher".
      * @param channel the channel PDA when credentialType is "channel".
      * @param peerPublicKeyBase64 the client's WireGuard public key.
+     * @param terms pricing basis; sent when spending a voucher-mode channel.
+     * @param openingVoucher opening voucher; must accompany [terms].
      */
     suspend fun openSession(
         uri: String,
@@ -157,6 +193,8 @@ class NodeApiClient(
         channel: Pubkey?,
         peerPublicKeyBase64: String,
         signer: Ed25519KeyPair,
+        terms: Pair<String, ULong>? = null,
+        openingVoucher: SignedVoucher? = null,
     ): Result<OpenSessionResponse> {
         val requestBody = OpenSessionRequestBody(
             credential = CredentialBody(type = credentialType, channel = channel?.toBase58()),
@@ -166,6 +204,13 @@ class NodeApiClient(
                     put("public_key", peerPublicKeyBase64)
                 },
             ),
+            terms = terms?.let { SessionTermsBody(basis = it.first, price = it.second) },
+            voucher = openingVoucher?.let {
+                VoucherBody(
+                    cumulative = it.cumulative,
+                    signature = Base64.getEncoder().encodeToString(it.signature),
+                )
+            },
         )
         val bodyBytes = json.encodeToString(
             OpenSessionRequestBody.serializer(),
@@ -196,14 +241,15 @@ class NodeApiClient(
 
     /**
      * `POST /v1/channels/{channel}/vouchers` — submits a signed voucher that
-     * attests the cumulative consumed base units.
+     * attests the cumulative consumed base units. Returns the node's
+     * post-redemption `Position` so the caller can audit the ledger.
      */
     suspend fun postVoucher(
         uri: String,
         channel: Pubkey,
         voucher: SignedVoucher,
         signer: Ed25519KeyPair,
-    ): Result<Unit> {
+    ): Result<PositionInfo> {
         val requestBody = VoucherRequestBody(
             voucher = VoucherBody(
                 cumulative = voucher.cumulative,
@@ -220,8 +266,20 @@ class NodeApiClient(
             method = "POST",
             body = bodyBytes,
             signer = signer,
-        ) { }
+        ) {
+            json.decodeFromBody<PositionInfo>(it)
+        }
     }
+
+    /** `GET /v1/channels/{channel}` — the node's Position view of a channel. */
+    suspend fun getChannelPosition(
+        uri: String,
+        channel: Pubkey,
+        signer: Ed25519KeyPair,
+    ): Result<PositionInfo> =
+        execute(uri, "/v1/channels/${channel.toBase58()}", method = "GET", signer = signer) {
+            json.decodeFromBody<PositionInfo>(it)
+        }
 
     /** `GET /v1/channels/{channel}` — raw ledger view of a channel. */
     suspend fun getChannel(

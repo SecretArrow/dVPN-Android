@@ -14,10 +14,29 @@ package network.sentinel.dvpn.core.sentinel.program
  */
 object AccountDiscriminants {
 
-    /** Serialized size of a `node` account, discriminator included. */
+    /**
+     * Serialized size of a `user` account per the Anchor IDL:
+     * disc 8 + owner 32 + balance u64 8 + open_channels u32 4 +
+     * rent_recipient 32 + bump 1 + reserved 32 = 117.
+     */
+    const val USER_DATA_SIZE: Long = 117L
+
+    /**
+     * Serialized size of a `node` account per the Anchor IDL:
+     * disc 8 + node_id 32 + owner 32 + status 1 + listed_at 8 +
+     * channel_price_per_gb 8 + channel_price_per_hour 8 + lease_price_per_hour 8 +
+     * protocols 4 + country 2 + uri_len 1 + uri 128 + bond 8 + revenue 8 +
+     * fees_accrued 8 + rent_recipient 32 + opened_at 8 + bump 1 + reserved 32.
+     */
     const val NODE_DATA_SIZE: Long = 337L
 
-    /** Serialized size of a `channel` account, discriminator included. */
+    /**
+     * Serialized size of a `channel` account per the Anchor IDL:
+     * disc 8 + channel_id 32 + owner 32 + node 32 + opener 32 + mode 1 +
+     * voucher_signer 32 + rate_per_hour 8 + stream_base 8 + stream_started_at 8 +
+     * escrow 8 + redeemed 8 + opened_at 8 + close_started_at 8 + status 1 +
+     * rent_recipient 32 + node_opened_at 8 + bump 1 + reserved 32.
+     */
     const val CHANNEL_DATA_SIZE: Long = 297L
 
     val OPEN_CHANNEL: ByteArray = hexToBytes("5b2dfd478ca66b6d")
@@ -25,6 +44,7 @@ object AccountDiscriminants {
     val START_CLOSE_CHANNEL: ByteArray = hexToBytes("5850cac5fbd3ab6d")
     val CLOSE_CHANNEL: ByteArray = hexToBytes("006824014200679d")
     val REDEEM_CHANNEL_VOUCHERS: ByteArray = hexToBytes("74d5f50fb0a75e7c")
+    val WITHDRAW_USER_BALANCE: ByteArray = hexToBytes("b0d5929a9bc4aba6")
 
     private fun hexToBytes(hex: String): ByteArray =
         ByteArray(hex.length / 2) { i ->

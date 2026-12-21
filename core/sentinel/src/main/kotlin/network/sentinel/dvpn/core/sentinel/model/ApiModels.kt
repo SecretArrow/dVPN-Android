@@ -111,6 +111,17 @@ data class VoucherBody(
 data class OpenSessionRequestBody(
     val credential: CredentialBody,
     val peer: PeerRequestBody,
+    /** Present exactly when spending a voucher-mode channel (protocol §3). */
+    val terms: SessionTermsBody? = null,
+    /** Opening voucher; required together with [terms]. */
+    val voucher: VoucherBody? = null,
+)
+
+/** `terms` object of `POST /v1/sessions`: pricing basis of the channel. */
+@Serializable
+data class SessionTermsBody(
+    val basis: String,
+    val price: ULong,
 )
 
 @Serializable
@@ -123,6 +134,17 @@ data class CredentialBody(
 data class PeerRequestBody(
     val type: String,
     val payload: JsonObject,
+)
+
+/**
+ * `Position` — the node's post-redemption view of a channel/lease, returned
+ * by `GET /v1/channels/{channel}`, `POST .../vouchers` and SSE
+ * `voucher_request` event payloads.
+ */
+@Serializable
+data class PositionInfo(
+    val consumption: ConsumptionInfo? = null,
+    val ledger: LedgerInfo? = null,
 )
 
 /**

@@ -337,6 +337,22 @@ private fun NodeRow(
                         )
                     }
                 }
+                // Remaining protocol badges (V2Ray, OpenVPN, AmneziaWG, ...).
+                item.protocols
+                    .filter { it != "WireGuard" }
+                    .forEach { protocol ->
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = protocol,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
             }
         }
     }

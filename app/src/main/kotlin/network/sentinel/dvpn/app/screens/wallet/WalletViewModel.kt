@@ -52,16 +52,22 @@ sealed interface WalletUiState {
      * @param solLamports / [dvpnBaseUnits] null until fetched or on failure.
      * @param dvpnAccounts per-token-account breakdown of the DVPN balance
      *   (ATA first); null until fetched, empty = wallet holds no tDVPN.
-     * @param channel the active session's channel account, when loaded.
-     * @param channelClosing true while the startCloseChannel tx is in flight.
+     * @param channels ALL on-chain channels of the wallet (open + closing).
+     * @param channelClosing true while a startCloseChannel tx is in flight.
+     * @param userBalanceBaseUnits refundable balance parked in the `user` PDA.
+     * @param busy generic in-flight marker for close/withdraw actions.
      */
     data class WalletView(
         val publicKeyBase58: String,
         val solLamports: ULong?,
         val dvpnBaseUnits: ULong?,
         val dvpnAccounts: List<DvpnAccount>?,
-        val channel: ChannelInfo?,
+        val channels: List<ChannelInfo>?,
         val channelClosing: Boolean,
+        val userBalanceBaseUnits: ULong?,
+        val busy: Boolean,
+        /** Filled by the screen: the ACTIVE session's channel PDA, if any. */
+        val activeChannelPda: Pubkey? = null,
     ) : WalletUiState
 }
 
@@ -84,20 +90,18 @@ sealed interface WalletEvent {
 /**
  * Wallet tab ViewModel: drives the create / import / mnemonic-reveal / view
  * lifecycle on top of [WalletManager], fetches balances via
- * [SentinelProgramClient], and mirrors the active session's channel (with a
- * start-close action) from [SessionOrchestrator].
- *
- * The wallet screen shows only the ACTIVE session channel: the Solana RPC
- * client has no getProgramAccounts-with-memcmp filter, so listing all
- * channels of a wallet is not implemented; channels not tied to a live
- * session settle on-chain by their node.
+ * [SentinelProgramClient], lists ALL on-chain channels of the wallet
+ * (memcmp-filtered `getProgramAccounts`) with per-channel reclaim actions
+ * (start close / final close after the grace window / withdraw returned
+ * escrow from the `user` PDA), and mirrors the active session's channel
+ * from [SessionOrchestrator].
  */
 @HiltViewModel
 class WalletViewModel @Inject constructor(
     private val walletManager: WalletManager,
     private val programClient: SentinelProgramClient,
     private val environment: SentinelEnvironment,
-    sessionOrchestrator: SessionOrchestrator,
+    private val sessionOrchestrator: SessionOrchestrator,
 ) : ViewModel() {
 
     private val _events = MutableSharedFlow<WalletEvent>(
@@ -111,13 +115,15 @@ class WalletViewModel @Inject constructor(
 
     private val balances = MutableStateFlow<Pair<ULong?, ULong?>?>(null)
     private val dvpnAccounts = MutableStateFlow<List<DvpnAccount>?>(null)
-    private val channel = MutableStateFlow<ChannelInfo?>(null)
+    private val channels = MutableStateFlow<List<ChannelInfo>?>(null)
     private val channelClosing = MutableStateFlow(false)
+    private val userBalance = MutableStateFlow<ULong?>(null)
+    private val busy = MutableStateFlow(false)
 
     /** Staged 24 words of a just-created wallet; cleared on confirm. */
     private var mnemonicWords: List<String> = emptyList()
 
-    /** Wallet + lock + balances + channel combined into renderable state. */
+    /** Wallet + lock + balances + channels combined into renderable state. */
     @Suppress("UNCHECKED_CAST")
     val uiState: StateFlow<WalletUiState> = combine(
         combine(
@@ -129,16 +135,20 @@ class WalletViewModel @Inject constructor(
             arrayOf(active, lock, bal, accounts)
         },
         combine(
-            channel,
+            channels,
             channelClosing,
-        ) { ch, closing -> arrayOf(ch, closing) },
+            userBalance,
+            busy,
+        ) { ch, closing, user, isBusy -> arrayOf(ch, closing, user, isBusy) },
     ) { head, tail ->
         val active = head[0] as ActiveWallet?
         val lock = head[1] as WalletLockState
         val bal = head[2] as Pair<ULong?, ULong?>?
         val accounts = head[3] as List<DvpnAccount>?
-        val ch = tail[0] as ChannelInfo?
+        val ch = tail[0] as List<ChannelInfo>?
         val closing = tail[1] as Boolean
+        val user = tail[2] as ULong?
+        val isBusy = tail[3] as Boolean
         when {
             active != null && mnemonicWords.isNotEmpty() ->
                 WalletUiState.ShowMnemonic(words = mnemonicWords)
@@ -147,8 +157,10 @@ class WalletViewModel @Inject constructor(
                 solLamports = bal?.first,
                 dvpnBaseUnits = bal?.second,
                 dvpnAccounts = accounts,
-                channel = ch,
+                channels = ch,
                 channelClosing = closing,
+                userBalanceBaseUnits = user,
+                busy = isBusy,
             )
             // A wallet exists but is locked (fresh app start / explicit lock):
             // keep the address visible and offer biometric unlock. Rendering
@@ -175,40 +187,43 @@ class WalletViewModel @Inject constructor(
                     if (owner == null) {
                         balances.value = null
                         dvpnAccounts.value = null
+                        channels.value = null
+                        userBalance.value = null
                     } else {
                         refreshNow(owner)
                     }
                 }
         }
-        // Mirror the active session's channel account (escrow/redeemed figures).
+        // Refresh the channel list + user balance when a session's channel
+        // changes (new channel opened / channel closed).
         viewModelScope.launch {
             sessionState
                 .map { it.channelPda }
                 .distinctUntilChanged()
-                .collect { pda ->
-                    channel.value = if (pda == null) {
-                        null
-                    } else {
-                        programClient.fetchChannel(environment, pda).getOrNull()
-                    }
+                .collect {
+                    walletManager.activeWallet.value?.publicKey?.let { refreshNow(it) }
                 }
         }
     }
 
-    /** Fetches SOL + DVPN (all token accounts) balances for [owner]. */
+    /** Fetches SOL + DVPN balances, channels and user balance for [owner]. */
     private suspend fun refreshNow(owner: Pubkey) {
         val sol = programClient.solBalance(owner)
         val accounts = runCatching { programClient.dvpnAccounts(environment, owner) }
         val dvpnTotal = accounts.map { list -> list.sumOf { it.amountBaseUnits } }
         balances.value = Pair(sol.getOrNull(), dvpnTotal.getOrNull())
         dvpnAccounts.value = accounts.getOrNull()
+        channels.value = programClient.listChannels(environment, owner).getOrNull()
+        userBalance.value = programClient.fetchUser(environment, owner)
+            .getOrNull()?.balanceBaseUnits
     }
 
     /** Re-queries SOL and DVPN balances for the active wallet. */
     fun refreshBalances() {
-        val owner = walletManager.activeWallet.value?.publicKey ?: return
+        refresh()
         viewModelScope.launch {
-            refreshNow(owner)
+            // Give refreshNow a moment, then report a total failure once.
+            kotlinx.coroutines.delay(400)
             val failed = balances.value?.first == null && balances.value?.second == null
             if (failed) {
                 _events.tryEmit(
@@ -303,12 +318,14 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    /** Starts the delayed on-chain close of the active session's channel. */
-    fun startCloseChannel() {
+    /**
+     * Starts the delayed on-chain close of [channelPda] (any channel of the
+     * wallet, not just the active session's).
+     */
+    fun startCloseChannel(channelPda: Pubkey) {
         val signer = walletManager.txSigner()
-        val channelPda = sessionState.value.channelPda
-        if (signer == null || channelPda == null) {
-            _events.tryEmit(WalletEvent.Error("No active channel to close"))
+        if (signer == null) {
+            _events.tryEmit(WalletEvent.Error("Wallet is locked"))
             return
         }
         viewModelScope.launch {
@@ -320,6 +337,9 @@ class WalletViewModel @Inject constructor(
                             "Channel close started; it settles on-chain after the rent delay",
                         ),
                     )
+                    // Schedule the grace-period follower so the escrow comes
+                    // back automatically.
+                    sessionOrchestrator.scheduleFinalClose(channelPda)
                 }
                 .onFailure { error ->
                     _events.tryEmit(
@@ -327,7 +347,64 @@ class WalletViewModel @Inject constructor(
                     )
                 }
             channelClosing.value = false
+            refresh()
         }
+    }
+
+    /**
+     * Finalizes the close of [channelPda] after the grace window; returns
+     * `escrow − redeemed` to the wallet's on-chain user balance.
+     */
+    fun finalCloseChannel(channelPda: Pubkey) {
+        val signer = walletManager.txSigner()
+        if (signer == null) {
+            _events.tryEmit(WalletEvent.Error("Wallet is locked"))
+            return
+        }
+        viewModelScope.launch {
+            busy.value = true
+            sessionOrchestrator.finalizeChannelClose(channelPda, signer)
+                .onSuccess {
+                    _events.tryEmit(
+                        WalletEvent.Info("Channel closed — unused escrow returned to your balance"),
+                    )
+                }
+                .onFailure { error ->
+                    _events.tryEmit(WalletEvent.Error(error.message ?: "Final close failed"))
+                }
+            busy.value = false
+            refresh()
+        }
+    }
+
+    /**
+     * Withdraws the wallet's refundable on-chain balance (unused escrow
+     * returned by channel closes) back to its DVPN token account.
+     */
+    fun withdrawUserBalance() {
+        val signer = walletManager.txSigner()
+        if (signer == null) {
+            _events.tryEmit(WalletEvent.Error("Wallet is locked"))
+            return
+        }
+        viewModelScope.launch {
+            busy.value = true
+            programClient.withdrawUserBalance(environment, signer)
+                .onSuccess {
+                    _events.tryEmit(WalletEvent.Info("On-chain balance withdrawn to your wallet"))
+                }
+                .onFailure { error ->
+                    _events.tryEmit(WalletEvent.Error(error.message ?: "Withdraw failed"))
+                }
+            busy.value = false
+            refresh()
+        }
+    }
+
+    /** Re-queries everything for the active wallet. */
+    fun refresh() {
+        val owner = walletManager.activeWallet.value?.publicKey ?: return
+        viewModelScope.launch { refreshNow(owner) }
     }
 
     /** Explorer URL for the active address (env base + /address/<pubkey>). */

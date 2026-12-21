@@ -68,6 +68,7 @@ import network.sentinel.dvpn.app.ui.common.components.ConfirmDialog
 import network.sentinel.dvpn.app.ui.common.components.StatCard
 import network.sentinel.dvpn.app.ui.common.util.Formats
 import network.sentinel.dvpn.app.ui.theme.LocalStatusColors
+import network.sentinel.dvpn.core.solana.model.Pubkey
 import network.sentinel.dvpn.core.wallet.security.BiometricGate
 
 /**
@@ -170,11 +171,15 @@ fun WalletScreen(
         )
 
         is WalletUiState.WalletView -> WalletViewContent(
-            state = state,
+            state = state.copy(
+                activeChannelPda = walletViewModel.sessionState.value.channelPda,
+            ),
             onRefresh = walletViewModel::refreshBalances,
             onLock = walletViewModel::lock,
             onWipe = walletViewModel::wipeWallet,
             onStartCloseChannel = walletViewModel::startCloseChannel,
+            onFinalCloseChannel = walletViewModel::finalCloseChannel,
+            onWithdrawUserBalance = walletViewModel::withdrawUserBalance,
             onReveal = {
                 val activity = context as? FragmentActivity
                 when {
@@ -494,7 +499,9 @@ private fun WalletViewContent(
     onRefresh: () -> Unit,
     onLock: () -> Unit,
     onWipe: () -> Unit,
-    onStartCloseChannel: () -> Unit,
+    onStartCloseChannel: (Pubkey) -> Unit,
+    onFinalCloseChannel: (Pubkey) -> Unit,
+    onWithdrawUserBalance: () -> Unit,
     onReveal: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -710,13 +717,22 @@ private fun WalletViewContent(
             }
         }
 
-        // ---- Active session channel ------------------------------------
+        // ---- On-chain channels of this wallet ---------------------------
         Text(
             text = stringResource(R.string.wallet_channels_title),
             style = MaterialTheme.typography.titleMedium,
         )
-        val channel = state.channel
-        if (channel == null) {
+        val walletChannels = state.channels
+        if (walletChannels == null) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = stringResource(R.string.wallet_no_channel),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(14.dp),
+                )
+            }
+        } else if (walletChannels.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = stringResource(R.string.wallet_no_channel),
@@ -726,54 +742,128 @@ private fun WalletViewContent(
                 )
             }
         } else {
+            walletChannels.forEach { channel ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val activeChannel = channel.pda == state.activeChannelPda
+                        Text(
+                            text = stringResource(
+                                if (channel.isClosing) {
+                                    R.string.wallet_channel_closing
+                                } else if (activeChannel) {
+                                    R.string.wallet_channel_active
+                                } else {
+                                    R.string.wallet_channel_open
+                                },
+                            ),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = when {
+                                channel.isClosing -> MaterialTheme.colorScheme.tertiary
+                                activeChannel -> LocalStatusColors.current.connected
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                        Text(
+                            text = stringResource(R.string.wallet_channel_pda) + " " +
+                                Formats.shortKey(channel.pda.toBase58()),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.wallet_channel_escrow,
+                                Formats.dvpnNumber(channel.escrow - channel.redeemed),
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.wallet_channel_redeemed,
+                                Formats.dvpnNumber(channel.redeemed),
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (channel.isOpen) {
+                                OutlinedButton(
+                                    onClick = { onStartCloseChannel(channel.pda) },
+                                    enabled = !state.channelClosing && !activeChannel,
+                                ) {
+                                    if (state.channelClosing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(stringResource(R.string.wallet_channel_close))
+                                }
+                            } else if (channel.isClosing) {
+                                OutlinedButton(
+                                    onClick = { onFinalCloseChannel(channel.pda) },
+                                    enabled = !state.busy,
+                                ) {
+                                    if (state.busy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(stringResource(R.string.wallet_channel_finalize))
+                                }
+                            }
+                        }
+                        Text(
+                            text = stringResource(
+                                if (channel.isClosing) {
+                                    R.string.wallet_channel_settle_note_closing
+                                } else {
+                                    R.string.wallet_channel_settle_note
+                                },
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        if (state.userBalanceBaseUnits != null && state.userBalanceBaseUnits > 0uL) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = stringResource(R.string.wallet_channel_active),
+                        text = stringResource(
+                            R.string.wallet_user_balance,
+                            Formats.dvpnNumber(state.userBalanceBaseUnits),
+                        ),
                         style = MaterialTheme.typography.titleSmall,
-                        color = LocalStatusColors.current.connected,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        text = stringResource(R.string.wallet_channel_pda) + " " +
-                            Formats.shortKey(channel.pda.toBase58()),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.wallet_channel_escrow,
-                            Formats.dvpnNumber(channel.escrow),
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.wallet_channel_redeemed,
-                            Formats.dvpnNumber(channel.redeemed),
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = stringResource(R.string.wallet_user_balance_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedButton(
-                        onClick = onStartCloseChannel,
-                        enabled = !state.channelClosing && channel.isOpen,
+                        onClick = onWithdrawUserBalance,
+                        enabled = !state.busy,
                     ) {
-                        if (state.channelClosing) {
+                        if (state.busy) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                             )
                         }
                         Spacer(Modifier.size(8.dp))
-                        Text(stringResource(R.string.wallet_channel_close))
+                        Text(stringResource(R.string.wallet_withdraw_user_balance))
                     }
-                    Text(
-                        text = stringResource(R.string.wallet_channel_settle_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
         }

@@ -95,7 +95,7 @@ data class ActiveSessionState(
             event is SessionEvent.Reconnecting
 
     /**
-     * Total DVPN (8 decimals) consumed so far in base units, from the freshest
+     * Total DVPN (6 decimals) consumed so far in base units, from the freshest
      * ledger data available; `0u` before the first node report.
      */
     val cumulativeBaseUnits: ULong

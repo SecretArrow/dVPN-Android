@@ -5,13 +5,25 @@ import network.sentinel.dvpn.core.solana.model.Pubkey
 
 /**
  * Bit flags of the `protocols` field of an on-chain Sentinel node account.
+ * Values mirror the on-chain bitmask (docs /solana/node-operators/on-chain).
  */
 object ProtocolBits {
     const val WIREGUARD: UInt = 1u
+    const val V2RAY: UInt = 2u
     const val OPENVPN: UInt = 4u
     const val AMNEZIAWG: UInt = 8u
     const val XRAY: UInt = 16u
     const val HYSTERIA2: UInt = 32u
+
+    /** Display names of all known bits, ordered by bit value. */
+    val ALL: List<Pair<UInt, String>> = listOf(
+        WIREGUARD to "WireGuard",
+        V2RAY to "V2Ray",
+        OPENVPN to "OpenVPN",
+        AMNEZIAWG to "AmneziaWG",
+        XRAY to "Xray",
+        HYSTERIA2 to "Hysteria2",
+    )
 }
 
 /**
@@ -42,6 +54,10 @@ data class NodeInfo(
 
     /** True when the node has [bit] among its supported protocols. */
     fun supports(bit: UInt): Boolean = (protocols and bit) != 0u
+
+    /** Display names of every supported protocol, ordered by bit value. */
+    fun protocolNames(): List<String> =
+        ProtocolBits.ALL.filter { (bit, _) -> supports(bit) }.map { it.second }
 
     override fun equals(other: Any?): Boolean =
         other is NodeInfo &&
