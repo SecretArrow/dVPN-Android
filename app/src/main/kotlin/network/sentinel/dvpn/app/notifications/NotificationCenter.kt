@@ -162,14 +162,21 @@ class NotificationCenter @Inject constructor(
      * permission exists) and reflects POST_NOTIFICATIONS on 33+, so the
      * notify() call below is always permitted; the runCatching guard is a
      * belt-and-braces fallback for OEM quirks.
+     *
+     * Every notification id is DISTINCT per channel: reusing one id with
+     * setOnlyAlertOnce(true) made later distinct alerts (tunnel lost,
+     * payment issue) silently replace the first one with no sound or
+     * heads-up — the user never noticed the VPN had died.
      */
     @android.annotation.SuppressLint("MissingPermission")
     private fun post(channelId: String, title: String, text: String) {
         if (!canPostNotifications()) return
         val notification = baseBuilder(channelId, title, text).build()
+        val id = DvpnApplication.NOTIFICATION_SESSION_EVENT +
+            (channelId.hashCode() and 0xFFFF)
         runCatching {
             NotificationManagerCompat.from(context)
-                .notify(DvpnApplication.NOTIFICATION_SESSION_EVENT, notification)
+                .notify(id, notification)
         }
     }
 

@@ -99,6 +99,11 @@ class NodeApiClient(
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            // Bound the WHOLE call. OkHttp's readTimeout resets per read, so
+            // a half-open node dripping one byte every <20s hung metadata /
+            // openSession forever with no Failed event — the "Connect does
+            // nothing" symptom. callTimeout caps DNS+connect+TLS+body.
+            .callTimeout(30, TimeUnit.SECONDS)
             .build()
     },
 ) {

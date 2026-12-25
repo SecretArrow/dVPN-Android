@@ -47,7 +47,10 @@ object BiometricGate {
      * @param onSuccess invoked on the main executor when authentication
      * succeeded.
      * @param onError invoked with a human-readable error message when the
-     * prompt failed, was canceled or was locked out.
+     * prompt failed or was locked out. User cancellations (back button,
+     * negative button, dismissing the prompt) are NOT errors and never
+     * invoke this callback — nagging the user with an error dialog for
+     * simply closing the prompt was a bug.
      */
     fun authenticate(
         activity: FragmentActivity,
@@ -66,7 +69,15 @@ object BiometricGate {
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    onError.accept(errString.toString())
+                    when (errorCode) {
+                        // The user backed out / dismissed the prompt: not an
+                        // error, stay silent so no dialog nags them.
+                        BiometricPrompt.ERROR_USER_CANCELED,
+                        BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+                        BiometricPrompt.ERROR_CANCELED,
+                        -> Unit
+                        else -> onError.accept(errString.toString())
+                    }
                 }
 
                 override fun onAuthenticationFailed() {

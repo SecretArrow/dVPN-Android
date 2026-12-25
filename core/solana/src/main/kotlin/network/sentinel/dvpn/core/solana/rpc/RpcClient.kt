@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import network.sentinel.dvpn.core.solana.base58.Base58
 import network.sentinel.dvpn.core.solana.model.Pubkey
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -147,10 +148,16 @@ open class SolanaRpcClient(
                                             buildJsonObject {
                                                 put("memcmp", buildJsonObject {
                                                     put("offset", memcmpOffset!!)
+                                                    // The RPC spec requires the
+                                                    // memcmp bytes as a BASE58
+                                                    // string (same encoding as
+                                                    // pubkey params). Base64
+                                                    // here made every filtered
+                                                    // call fail with
+                                                    // Base58DecodeError.
                                                     put(
                                                         "bytes",
-                                                        Base64.getEncoder()
-                                                            .encodeToString(memcmpBytes),
+                                                        Base58.encode(memcmpBytes),
                                                     )
                                                 })
                                             },
@@ -197,6 +204,11 @@ open class SolanaRpcClient(
      * Fetches the confirmation status of a transaction signature.
      *
      * @return `(confirmationStatus, slot)` or `null` when not yet known.
+     * @throws SolanaRpcException when the transaction LANDED but FAILED
+     *   on-chain (`err` present in the status). A landed-but-failed tx
+     *   still carries a confirmationStatus, so callers that only look at
+     *   the status treat failed transactions as successes — the caller
+     *   would report "channel opened" while nothing happened on-chain.
      */
     suspend fun getSignatureStatuses(sig: String): Pair<String?, Long>? {
         val response = rpcCall(
@@ -210,6 +222,13 @@ open class SolanaRpcClient(
             ?.firstOrNull()
             ?: return null
         if (first !is JsonObject) return null
+        val err = (first as? JsonObject)?.get("err")
+        if (err != null && err !is kotlinx.serialization.json.JsonNull) {
+            throw SolanaRpcException(
+                code = -32000,
+                message = "transaction $sig failed on-chain: $err",
+            )
+        }
         val status = first.strOrNull("confirmationStatus")
         val slot = first.getLongOrNull("slot")
         return if (status == null && slot == null) null else Pair(status, slot ?: 0L)
@@ -324,9 +343,14 @@ open class SolanaRpcClient(
         val account = getAccountInfo(mint) ?: throw IOException("mint $mint not found")
         val data = account.first ?: throw IOException("mint $mint has no data")
         if (data.size < 45) throw IOException("mint $mint data too short (${data.size}B)")
-        // Offset 4 (Anchor 8-byte discriminator + optional padding is NOT
-        // present on raw SPL mints): supply u64 at 0, decimals u8 at 8.
-        val decimals = data[8].toInt() and 0xFF
+        // Raw SPL / Token-2022 mint layout:
+        //   mint_authority COption (4-byte tag + 32-byte key = 36 bytes),
+        //   supply u64 (8) at 36, decimals u8 at 44, is_initialized u8 at 45,
+        //   freeze_authority COption at 46.
+        // Live-verified against the devnet DVPN mint: data[44] == 6.
+        // (The previous offset-8 read landed inside the authority COption
+        // and returned 0 for the real mint.)
+        val decimals = data[44].toInt() and 0xFF
         if (decimals !in 0..18) throw IOException("implausible mint decimals $decimals")
         return decimals
     }

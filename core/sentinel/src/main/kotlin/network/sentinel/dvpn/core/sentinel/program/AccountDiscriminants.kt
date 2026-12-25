@@ -35,9 +35,13 @@ object AccountDiscriminants {
      * disc 8 + channel_id 32 + owner 32 + node 32 + opener 32 + mode 1 +
      * voucher_signer 32 + rate_per_hour 8 + stream_base 8 + stream_started_at 8 +
      * escrow 8 + redeemed 8 + opened_at 8 + close_started_at 8 + status 1 +
-     * rent_recipient 32 + node_opened_at 8 + bump 1 + reserved 32.
+     * rent_recipient 32 + node_opened_at 8 + bump 1 + reserved 32 = 299.
+     *
+     * Live-verified on devnet: the program holds thousands of channel
+     * accounts of exactly 299 bytes (and zero of the previously assumed
+     * 297) — the old constant made the dataSize filter match nothing.
      */
-    const val CHANNEL_DATA_SIZE: Long = 297L
+    const val CHANNEL_DATA_SIZE: Long = 299L
 
     val OPEN_CHANNEL: ByteArray = hexToBytes("5b2dfd478ca66b6d")
     val FUND_CHANNELS: ByteArray = hexToBytes("bbf382baf9c6c33d")

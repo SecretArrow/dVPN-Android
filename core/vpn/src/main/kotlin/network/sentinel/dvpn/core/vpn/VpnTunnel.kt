@@ -467,7 +467,7 @@ class VpnTunnel @Inject constructor(
             .parsePrivateKey(config.interfacePrivateKeyBase64)
             .parseAddresses(config.interfaceAddresses.joinToString(","))
             .parseDnsServers(config.dnsServers.joinToString(","))
-            .parseMtu(config.mtu.coerceAtLeast(1280).toString())
+            .parseMtu(config.mtu.coerceIn(1280, 65535).toString())
             .build()
         val peer = Peer.Builder()
             .parsePublicKey(config.peerPublicKeyBase64)

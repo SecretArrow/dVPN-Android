@@ -308,7 +308,7 @@ private fun NoWalletContent(
     onImport: (List<String>) -> Unit,
 ) {
     var showImport by rememberSaveable { mutableStateOf(false) }
-    var importText by rememberSaveable { mutableStateOf("") }
+    var importText by remember { mutableStateOf("") }
     var importError by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(
@@ -776,7 +776,10 @@ private fun WalletViewContent(
                         Text(
                             text = stringResource(
                                 R.string.wallet_channel_escrow,
-                                Formats.dvpnNumber(channel.escrow - channel.redeemed),
+                                Formats.dvpnNumber(
+                                    if (channel.redeemed >= channel.escrow) 0uL
+                                    else channel.escrow - channel.redeemed,
+                                ),
                             ),
                             style = MaterialTheme.typography.bodyMedium,
                         )

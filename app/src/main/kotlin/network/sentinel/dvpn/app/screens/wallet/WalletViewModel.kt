@@ -121,7 +121,7 @@ class WalletViewModel @Inject constructor(
     private val busy = MutableStateFlow(false)
 
     /** Staged 24 words of a just-created wallet; cleared on confirm. */
-    private var mnemonicWords: List<String> = emptyList()
+    private val mnemonicWords = kotlinx.coroutines.flow.MutableStateFlow<List<String>>(emptyList())
 
     /** Wallet + lock + balances + channels combined into renderable state. */
     @Suppress("UNCHECKED_CAST")
@@ -139,7 +139,8 @@ class WalletViewModel @Inject constructor(
             channelClosing,
             userBalance,
             busy,
-        ) { ch, closing, user, isBusy -> arrayOf(ch, closing, user, isBusy) },
+            mnemonicWords,
+        ) { ch, closing, user, isBusy, words -> arrayOf(ch, closing, user, isBusy, words) },
     ) { head, tail ->
         val active = head[0] as ActiveWallet?
         val lock = head[1] as WalletLockState
@@ -149,9 +150,10 @@ class WalletViewModel @Inject constructor(
         val closing = tail[1] as Boolean
         val user = tail[2] as ULong?
         val isBusy = tail[3] as Boolean
+        val words = tail[4] as List<String>
         when {
-            active != null && mnemonicWords.isNotEmpty() ->
-                WalletUiState.ShowMnemonic(words = mnemonicWords)
+            active != null && words.isNotEmpty() ->
+                WalletUiState.ShowMnemonic(words = words)
             active != null && lock == WalletLockState.UNLOCKED -> WalletUiState.WalletView(
                 publicKeyBase58 = active.publicKey.toBase58(),
                 solLamports = bal?.first,
@@ -206,31 +208,42 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    /** Fetches SOL + DVPN balances, channels and user balance for [owner]. */
-    private suspend fun refreshNow(owner: Pubkey) {
+    /**
+     * Fetches SOL + DVPN balances, channels and user balance for [owner].
+     *
+     * Failure semantics: a failed query KEEPS the previously loaded value —
+     * overwriting good data with null on a transient RPC error made the UI
+     * claim "no channels / no balance" for a wallet whose funds were
+     * perfectly fine on-chain ("my funds disappeared").
+     *
+     * @return true when every query succeeded.
+     */
+    private suspend fun refreshNow(owner: Pubkey): Boolean {
         val sol = programClient.solBalance(owner)
         val accounts = runCatching { programClient.dvpnAccounts(environment, owner) }
         val dvpnTotal = accounts.map { list -> list.sumOf { it.amountBaseUnits } }
-        balances.value = Pair(sol.getOrNull(), dvpnTotal.getOrNull())
-        dvpnAccounts.value = accounts.getOrNull()
-        channels.value = programClient.listChannels(environment, owner).getOrNull()
-        userBalance.value = programClient.fetchUser(environment, owner)
-            .getOrNull()?.balanceBaseUnits
+        var allOk = true
+        val solValue = sol.getOrNull()
+        if (solValue != null || balances.value == null) {
+            balances.value = Pair(solValue, dvpnTotal.getOrNull())
+        } else allOk = false
+        if (accounts.getOrNull() != null) {
+            dvpnAccounts.value = accounts.getOrNull()
+        } else allOk = false
+        val channelList = programClient.listChannels(environment, owner).getOrNull()
+        if (channelList != null) {
+            channels.value = channelList
+        } else allOk = false
+        val user = programClient.fetchUser(environment, owner).getOrNull()
+        if (user != null) {
+            userBalance.value = user.balanceBaseUnits
+        }
+        return allOk && solValue != null
     }
 
-    /** Re-queries SOL and DVPN balances for the active wallet. */
+    /** Re-queries everything for the active wallet. */
     fun refreshBalances() {
         refresh()
-        viewModelScope.launch {
-            // Give refreshNow a moment, then report a total failure once.
-            kotlinx.coroutines.delay(400)
-            val failed = balances.value?.first == null && balances.value?.second == null
-            if (failed) {
-                _events.tryEmit(
-                    WalletEvent.Error("Balance query failed: try again in a moment"),
-                )
-            }
-        }
     }
 
     /** Generates a new 24-word wallet and stages the one-time mnemonic reveal. */
@@ -238,10 +251,10 @@ class WalletViewModel @Inject constructor(
         viewModelScope.launch {
             walletManager.createWallet()
                 .onSuccess {
-                    mnemonicWords = walletManager.consumeLastCreatedMnemonic()
+                    mnemonicWords.value = walletManager.consumeLastCreatedMnemonic()
                         ?.split(' ')
                         .orEmpty()
-                    if (mnemonicWords.isEmpty()) {
+                    if (mnemonicWords.value.isEmpty()) {
                         // Extremely unlikely; the wallet is usable regardless.
                         _events.tryEmit(WalletEvent.Info("Wallet created"))
                     }
@@ -269,12 +282,12 @@ class WalletViewModel @Inject constructor(
 
     /** Called after the user confirmed the words were written down. */
     fun confirmMnemonicSaved() {
-        mnemonicWords = emptyList()
+        mnemonicWords.value = emptyList()
     }
 
     /** Locks the wallet, zeroizing all in-memory secrets. */
     fun lock() {
-        mnemonicWords = emptyList()
+        mnemonicWords.value = emptyList()
         walletManager.lock()
     }
 
@@ -404,7 +417,14 @@ class WalletViewModel @Inject constructor(
     /** Re-queries everything for the active wallet. */
     fun refresh() {
         val owner = walletManager.activeWallet.value?.publicKey ?: return
-        viewModelScope.launch { refreshNow(owner) }
+        viewModelScope.launch {
+            val ok = refreshNow(owner)
+            if (!ok) {
+                _events.tryEmit(
+                    WalletEvent.Error("Balance query failed: try again in a moment"),
+                )
+            }
+        }
     }
 
     /** Explorer URL for the active address (env base + /address/<pubkey>). */

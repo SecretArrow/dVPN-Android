@@ -6,6 +6,7 @@ import network.sentinel.dvpn.core.solana.pda.Pda
 import network.sentinel.dvpn.core.solana.programs.Programs
 import network.sentinel.dvpn.core.solana.programs.TokenProgram2022
 import network.sentinel.dvpn.core.solana.rpc.SolanaRpcClient
+import network.sentinel.dvpn.core.solana.rpc.SolanaRpcException
 import network.sentinel.dvpn.core.solana.transaction.AccountMeta
 import network.sentinel.dvpn.core.solana.transaction.Instruction
 import network.sentinel.dvpn.core.solana.transaction.SolanaTransaction
@@ -13,6 +14,7 @@ import network.sentinel.dvpn.core.solana.transaction.TxSigner
 import network.sentinel.dvpn.core.sentinel.environment.SentinelEnvironment
 import network.sentinel.dvpn.core.sentinel.model.ChannelInfo
 import network.sentinel.dvpn.core.sentinel.model.NodeInfo
+import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
 
 /**
@@ -461,22 +463,49 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
     /**
      * Lists all DVPN token accounts of [owner] with per-account amounts, the
      * ATA first. Empty list means the wallet truly holds no tDVPN.
+     *
+     * One retry on transient RPC failure: a single hiccup used to propagate
+     * as an exception into `openChannel` and crash the connect flow.
      */
     suspend fun dvpnAccounts(
         env: SentinelEnvironment,
         owner: Pubkey,
     ): List<DvpnAccount> {
         val ata = deriveOwnerAta(env, owner)
-        val accounts = rpc.getTokenAccountsByOwner(
-            owner = owner,
-            mint = env.mint,
-            tokenProgram = Programs.TOKEN_2022,
-        )
+        val accounts = retryOnTransientRpc {
+            rpc.getTokenAccountsByOwner(
+                owner = owner,
+                mint = env.mint,
+                tokenProgram = Programs.TOKEN_2022,
+            )
+        }
         return accounts
             .map { (account, amount) ->
                 DvpnAccount(account = account, amountBaseUnits = amount, isAta = account == ata)
             }
-            .sortedWith(compareByDescending<DvpnAccount> { it.isAta }.thenBy { it.amountBaseUnits })
+            // Descending amount within each group so `fundedOwnerToken`
+            // naturally picks the LARGEST funded account: the previous
+            // ascending sort made channel funding debit an account holding
+            // almost nothing, failing on-chain despite a healthy summed
+            // balance shown in the UI.
+            .sortedWith(
+                compareByDescending<DvpnAccount> { it.isAta }
+                    .thenByDescending { it.amountBaseUnits },
+            )
+    }
+
+    /** Runs [block], retrying once after a short delay on any RPC failure. */
+    private suspend fun <T> retryOnTransientRpc(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (first: Exception) {
+            delay(500)
+            try {
+                block()
+            } catch (second: Exception) {
+                throw first
+            }
+        }
     }
 
     /**
@@ -633,10 +662,11 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
     }
 
     /**
-     * The wallet's first FUNDED DVPN token account for the environment mint
-     * (ATA preferred, then any account holding tokens), or null when the
-     * wallet holds none. The channel instructions debit escrow from this
-     * account, so it must actually exist and carry tokens.
+     * The wallet's FUNDED DVPN token account for the environment mint, or
+     * null when the wallet holds none. Accounts are sorted ATA-first then by
+     * DESCENDING balance, so this picks the LARGEST funded account (the
+     * previous ascending sort debited an almost-empty account and the
+     * on-chain transfer failed despite a healthy summed balance).
      */
     private suspend fun fundedOwnerToken(env: SentinelEnvironment, owner: Pubkey): Pubkey? =
         dvpnAccounts(env, owner)
@@ -674,14 +704,27 @@ class SentinelProgramClient(private val rpc: SolanaRpcClient) {
 
     private suspend fun waitForConfirmation(signature: String) {
         val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
+        var lastTransientError: Exception? = null
         while (System.currentTimeMillis() < deadline) {
-            val status = rpc.getSignatureStatuses(signature)
-            val confirmation = status?.first
-            if (confirmation == "confirmed" || confirmation == "finalized") return
+            try {
+                val status = rpc.getSignatureStatuses(signature)
+                val confirmation = status?.first
+                if (confirmation == "confirmed" || confirmation == "finalized") return
+                lastTransientError = null
+            } catch (e: SolanaRpcException) {
+                // The transaction landed and FAILED on-chain: never retry.
+                throw e
+            } catch (e: Exception) {
+                // Transient poll failure (rate limit, network): keep polling
+                // — a single failed status query must not abort the wait for
+                // a transaction that is already in flight.
+                lastTransientError = e
+            }
             kotlinx.coroutines.delay(CONFIRM_POLL_INTERVAL_MS)
         }
         throw IllegalStateException(
-            "transaction $signature not confirmed within ${CONFIRM_TIMEOUT_MS / 1000}s"
+            "transaction $signature not confirmed within ${CONFIRM_TIMEOUT_MS / 1000}s" +
+                (lastTransientError?.let { " (last poll error: ${it.message})" } ?: ""),
         )
     }
 

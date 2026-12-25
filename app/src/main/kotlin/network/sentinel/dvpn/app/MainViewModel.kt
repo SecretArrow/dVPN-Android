@@ -52,10 +52,25 @@ class MainViewModel @Inject constructor(
     /**
      * Starts a paid VPN session on [node]. Failures are reported through the
      * session state's Failed event; the UI surfaces them on the dashboard.
+     *
+     * The launched job is registered on the orchestrator so a concurrent
+     * disconnect() can cancel it (previously a disconnect mid-connect let
+     * the connect finish in the background and re-publish Connected +
+     * billing) and so a second connect tap is a visible no-op instead of a
+     * silent parallel channel (double escrow lock).
      */
     fun connect(node: NodeInfo) {
-        viewModelScope.launch {
-            sessionOrchestrator.connect(node)
+        sessionOrchestrator.connectJob?.cancel()
+        sessionOrchestrator.connectJob = viewModelScope.launch {
+            try {
+                sessionOrchestrator.connect(node)
+            } finally {
+                // Leave the reference only when this job is still the
+                // registered one (a newer connect may have replaced it).
+                if (sessionOrchestrator.connectJob === coroutineContext[kotlinx.coroutines.Job]) {
+                    sessionOrchestrator.connectJob = null
+                }
+            }
         }
     }
 

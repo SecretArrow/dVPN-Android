@@ -43,3 +43,8 @@
 # --- Tink (security-crypto) references compile-only error-prone annotations
 # that are not on the runtime classpath; they carry no bytecode semantics.
 -dontwarn com.google.errorprone.annotations.**
+
+# WorkManager persists worker CLASS NAMES in its Room DB and instantiates
+# them by reflection; R8 renaming breaks them across app updates.
+-keep class * extends androidx.work.ListenableWorker { *; }
+-keep class * extends androidx.work.CoroutineWorker { *; }

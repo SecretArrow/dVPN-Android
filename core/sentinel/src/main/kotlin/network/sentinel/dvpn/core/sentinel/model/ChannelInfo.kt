@@ -4,7 +4,7 @@ import network.sentinel.dvpn.core.solana.borsh.BorshReader
 import network.sentinel.dvpn.core.solana.model.Pubkey
 
 /**
- * Decoded Sentinel `channel` account (Anchor account data, 297 bytes total).
+ * Decoded Sentinel `channel` account (Anchor account data, 299 bytes total —
  *
  * Layout after the 8-byte Anchor discriminator:
  * `channel_id[32] || owner[32] || node[32] || opener[32] || mode u8 ||
@@ -83,7 +83,7 @@ data class ChannelInfo(
 
     companion object {
         /** Total serialized account size including the Anchor discriminator. */
-        const val ACCOUNT_DATA_SIZE = 297
+        const val ACCOUNT_DATA_SIZE = 299
 
         const val STATUS_OPEN: UByte = 0u
         const val STATUS_CLOSING: UByte = 1u

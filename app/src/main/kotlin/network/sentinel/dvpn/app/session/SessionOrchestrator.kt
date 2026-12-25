@@ -20,6 +20,7 @@ import network.sentinel.dvpn.app.settings.AppSettingsStore
 import network.sentinel.dvpn.core.sentinel.crypto.Ed25519KeyPair
 import network.sentinel.dvpn.core.sentinel.economics.PayerMath
 import network.sentinel.dvpn.core.sentinel.environment.SentinelEnvironment
+import network.sentinel.dvpn.core.sentinel.model.ChannelInfo
 import network.sentinel.dvpn.core.sentinel.model.LedgerInfo
 import network.sentinel.dvpn.core.sentinel.model.NodeInfo
 import network.sentinel.dvpn.core.sentinel.model.PositionInfo
@@ -135,6 +136,16 @@ class SessionOrchestrator @Inject constructor(
     private var live: LiveSession? = null
     private var keepaliveJob: Job? = null
     private var reconnectJob: Job? = null
+
+    /**
+     * The in-flight connect coroutine, set by the owner of the connect
+     * scope. Lets [disconnect] cancel a running connect (previously a
+     * disconnect mid-connect left the connect finishing in the background
+     * and re-publishing Connected + billing against the user's wish) and
+     * lets [connect] itself guard against parallel connects.
+     */
+    @Volatile
+    var connectJob: Job? = null
     private var lastVoucherCumulative: ULong = 0u
     private var keepaliveLoopCount: Long = 0
 
@@ -163,11 +174,16 @@ class SessionOrchestrator @Inject constructor(
         if (_sessionState.value.event is SessionEvent.Connected) {
             return fail("Already connected to ${_sessionState.value.node?.country ?: "a node"} — disconnect first")
         }
-        if (_sessionState.value.isBusy) {
-            // Visible feedback instead of a silent drop: the dashboard keeps
-            // showing the live ConnectingCard, and the Failed event below
-            // explains why the second tap did nothing.
-            return fail("A connection attempt is already in progress — watch the Dashboard for its live status")
+        if (connectJob?.isActive == true || _sessionState.value.isBusy) {
+            // A connect is ALREADY running: do NOT overwrite its Connecting*
+            // event with Failed — that used to hide the live progress card,
+            // re-enable the buttons and let a third tap open a SECOND
+            // channel (double escrow lock). Report without touching state.
+            return Result.failure(
+                IllegalStateException(
+                    "A connection attempt is already in progress — watch the Dashboard for its live status",
+                ),
+            )
         }
 
         // (0) Wallet must be unlocked and able to sign the on-chain tx.
@@ -177,170 +193,222 @@ class SessionOrchestrator @Inject constructor(
         }
         val signer = txSigner
 
-        // (1) Fresh WireGuard X25519 keypair for this session only. The
-        // private key never leaves memory (held by VpnTunnel's config).
-        setEvent(SessionEvent.ConnectingToNode, node)
-        val wgKeyPair = WgKeyPair()
-        val wgPublicKeyBase64 = wgKeyPair.publicKey.toBase64()
+        // Everything below can throw (RPC IOException, DataStore failures,
+        // URI syntax, JSON decode of the peer payload) — previously any of
+        // those crashed the app AND left the state machine stuck on a busy
+        // Connecting event, permanently disabling Connect. The catch block
+        // tears down whatever half-open resources were created and always
+        // emits a Failed event.
+        var nodeSession: Pair<String, Ed25519KeyPair>? = null
+        var nodeUri: String? = null
+        var tunnelStarted = false
+        val startedConnect = connectJob
+        try {
+            // (1) Fresh WireGuard X25519 keypair for this session only. The
+            // private key never leaves memory (held by VpnTunnel's config).
+            setEvent(SessionEvent.ConnectingToNode, node)
+            val wgKeyPair = WgKeyPair()
+            val wgPublicKeyBase64 = wgKeyPair.publicKey.toBase64()
 
-        // (1b) Verify the node's signed metadata before paying anything:
-        // signature under the node-metadata domain, claims (node/owner/
-        // program_id/operator), time window and price cross-check against
-        // the on-chain node account (protocol §2). A node that fails here
-        // never sees a channel or a voucher.
-        val metadata = runCatching {
-            nodeApi.metadata(node.uri).getOrThrow()
-        }.getOrNull()
-        if (metadata != null) {
-            MetadataVerifier.verify(metadata, node, environment.programId)
-                .onFailure { error ->
-                    return fail("Node metadata verification failed: ${error.message}")
-                }
-        }
-        // A node that serves NO metadata at all is treated as unverified but
-        // still usable on devnet (health probing already filtered dead
-        // nodes); production hardening would refuse here.
-
-        // (2) Open the on-chain payment channel with escrow.
-        setEvent(SessionEvent.OpeningChannel, node)
-        val settings = appSettings.current()
-        val channelId = ByteArray(CHANNEL_ID_BYTES).also { SecureRandom().nextBytes(it) }
-        val escrow = settings.escrowDepositBaseUnits
-        val sessionKeys = walletManager.ensureSessionKeys().getOrElse { error ->
-            return fail("Could not access session keys: ${error.message}")
-        }
-        val sessionKeyPair = Ed25519KeyPair(sessionKeys.first)
-        val channelPda = programClient.openChannel(
-            env = environment,
-            signer = signer,
-            nodePda = node.pda,
-            channelId = channelId,
-            escrowBaseUnits = escrow,
-            voucherSignerPubkey = sessionKeyPair.publicKey,
-        ).getOrElse { error ->
-            return fail("Opening channel failed: ${error.message}")
-        }
-
-        // (2b) Pricing terms: pay per GB at the node's on-chain per-GB price.
-        // The opening voucher pre-pays one block so the node accepts the
-        // session immediately (protocol §3.3: terms + voucher are sent
-        // exactly when spending a voucher-mode channel). The voucher signs
-        // the channel's on-chain openedAt, so fetch the fresh channel
-        // account first (the openChannel call just created it).
-        val channelAccount = programClient.fetchChannel(environment, channelPda).getOrNull()
-        val channelOpenedAt = channelAccount?.openedAt ?: (System.currentTimeMillis() / 1000)
-        val basis = PayerMath.Basis.PER_GB
-        val price = node.channelPricePerGb
-        val blockOwed = PayerMath.prepayBlock(basis, price, PREPAY_BLOCK_BYTES)
-        val openingCumulative = PayerMath.nextCumulative(
-            escrow = escrow,
-            paid = 0u,
-            owed = 0u,
-            blockOwed = blockOwed,
-        )
-        val openingVoucher = if (price > 0uL && openingCumulative > 0uL) {
-            VoucherSigner.signChannelVoucher(
-                keyPair = sessionKeyPair,
-                channelPda = channelPda,
-                openedAt = channelOpenedAt,
-                cumulative = openingCumulative,
-            )
-        } else {
-            null
-        }
-
-        // (3) Open the REST session on the node.
-        setEvent(SessionEvent.OpeningSession, node)
-        val openResponse = nodeApi.openSession(
-            uri = node.uri,
-            credentialType = CREDENTIAL_TYPE_CHANNEL,
-            channel = channelPda,
-            peerPublicKeyBase64 = wgPublicKeyBase64,
-            signer = sessionKeyPair,
-            terms = if (price > 0uL) basis.wire to price else null,
-            openingVoucher = openingVoucher,
-        ).getOrElse { error ->
-            return fail("Node refused the session: ${friendly(error)}")
-        }
-        val wgPeer = openResponse.wireguardPeer()
-            ?: return fail("Node did not return a WireGuard payload")
-
-        // (4) Bring the tunnel up.
-        setEvent(SessionEvent.StartingTunnel, node)
-        if (!vpnTunnel.isVpnPrepared(context)) {
-            return fail("VPN permission not granted")
-        }
-        if (wgPeer.publicKey.isBlank()) {
-            return fail("Node returned an empty WireGuard public key")
-        }
-        val nodeHost = URI(node.uri).host
-            ?: node.uri.removePrefix("https://").removePrefix("http://").substringBefore('/')
-        val config = WgTunnelConfig(
-            interfacePrivateKeyBase64 = wgKeyPair.privateKey.toBase64(),
-            interfaceAddresses = wgPeer.addresses.ifEmpty { listOf(DEFAULT_INTERFACE_ADDRESS) },
-            dnsServers = settings.dnsServers.ifEmpty { DEFAULT_DNS_SERVERS },
-            mtu = wgPeer.mtu,
-            peerPublicKeyBase64 = wgPeer.publicKey,
-            endpointHost = nodeHost,
-            endpointPort = wgPeer.port,
-        )
-        vpnTunnel.start(config).getOrElse { error ->
-            // The channel stays OPEN with its escrow; the UI must offer a
-            // close-channel action. Close the half-open node session so the
-            // node stops billing from its side.
-            runCatching {
-                nodeApi.closeSession(node.uri, openResponse.sessionId, sessionKeyPair)
+            // (1b) Verify the node's signed metadata before paying anything:
+            // signature under the node-metadata domain, claims (node/owner/
+            // program_id/operator), time window and price cross-check against
+            // the on-chain node account (protocol §2). A node that fails here
+            // never sees a channel or a voucher.
+            val metadata = runCatching {
+                nodeApi.metadata(node.uri).getOrThrow()
+            }.getOrNull()
+            if (metadata != null) {
+                MetadataVerifier.verify(metadata, node, environment.programId)
+                    .onFailure { error ->
+                        return fail("Node metadata verification failed: ${error.message}")
+                    }
             }
-            return fail("Tunnel start failed: ${error.message}")
-        }
+            // A node that serves NO metadata at all is treated as unverified but
+            // still usable on devnet (health probing already filtered dead
+            // nodes); production hardening would refuse here.
 
-        // (5) Verify real egress through the tunnel.
-        val verified = vpnTunnel.verifyTunnelConnectivity()
-        val egress = vpnTunnel.egressIp()
+            // (2) Open the on-chain payment channel with escrow.
+            setEvent(SessionEvent.OpeningChannel, node)
+            val settings = appSettings.current()
+            val channelId = ByteArray(CHANNEL_ID_BYTES).also { SecureRandom().nextBytes(it) }
+            val escrow = settings.escrowDepositBaseUnits
+            val sessionKeys = walletManager.ensureSessionKeys().getOrElse { error ->
+                return fail("Could not access session keys: ${error.message}")
+            }
+            val sessionKeyPair = Ed25519KeyPair(sessionKeys.first)
+            val channelPda = programClient.openChannel(
+                env = environment,
+                signer = signer,
+                nodePda = node.pda,
+                channelId = channelId,
+                escrowBaseUnits = escrow,
+                voucherSignerPubkey = sessionKeyPair.publicKey,
+            ).getOrElse { error ->
+                return fail("Opening channel failed: ${error.message}")
+            }
 
-        // (6) Connected: persist metadata, notify, start the keepalive loop.
-        live = LiveSession(
-            node = node,
-            sessionId = openResponse.sessionId,
-            channelPda = channelPda,
-            channelOpenedAt = channelOpenedAt,
-            sessionKeyPair = sessionKeyPair,
-            basis = basis,
-            price = price,
-        )
-        lastVoucherCumulative = maxOf(
-            openResponse.ledger?.cumulativeBaseUnits ?: 0u,
-            openingCumulative,
-        )
-        keepaliveLoopCount = 0
-        sessionStore.save(
-            PersistedSession(
-                nodePda = node.pda.toBase58(),
-                sessionId = openResponse.sessionId,
-                channelPda = channelPda.toBase58(),
-                startedAtMillis = System.currentTimeMillis(),
-                peerPublicKey = wgPeer.publicKey,
+            // (2b) Pricing terms: pay per GB at the node's on-chain per-GB
+            // price. The opening voucher pre-pays one block so the node
+            // accepts the session immediately (protocol §3.3). The voucher
+            // signs the channel's on-chain openedAt — a wall-clock fallback
+            // here used to invalidate EVERY voucher signature (node rejects
+            // with invalid_voucher_signature), so the real on-chain value is
+            // now mandatory: retry, then fail.
+            val channelAccount = retryFetchChannel(channelPda)
+                ?: return fail(
+                    "Channel was created on-chain but its account could not be read back " +
+                        "— tap Connect again to use the wallet screen's close-channel action",
+                )
+            val channelOpenedAt = channelAccount.openedAt
+            val basis = PayerMath.Basis.PER_GB
+            val price = node.channelPricePerGb
+            // Clamp the prepay block to at most half the escrow: with
+            // high-priced nodes the unclamped block swallowed the ENTIRE
+            // escrow in the opening voucher, after which no top-up could
+            // ever run (cumulative == escrow) and the session died on first
+            // settlement with escrow-low notification spam.
+            val rawBlock = PayerMath.prepayBlock(basis, price, PREPAY_BLOCK_BYTES)
+            val blockOwed = if (escrow > 1uL) minOf(rawBlock, escrow / 2uL) else rawBlock
+            val openingCumulative = PayerMath.nextCumulative(
+                escrow = escrow,
+                paid = 0u,
+                owed = 0u,
+                blockOwed = blockOwed,
+            )
+            val openingVoucher = if (price > 0uL && openingCumulative > 0uL) {
+                VoucherSigner.signChannelVoucher(
+                    keyPair = sessionKeyPair,
+                    channelPda = channelPda,
+                    openedAt = channelOpenedAt,
+                    cumulative = openingCumulative,
+                )
+            } else {
+                null
+            }
+
+            // (3) Open the REST session on the node.
+            setEvent(SessionEvent.OpeningSession, node)
+            val openResponse = nodeApi.openSession(
+                uri = node.uri,
+                credentialType = CREDENTIAL_TYPE_CHANNEL,
+                channel = channelPda,
+                peerPublicKeyBase64 = wgPublicKeyBase64,
+                signer = sessionKeyPair,
+                terms = if (price > 0uL) basis.wire to price else null,
+                openingVoucher = openingVoucher,
+            ).getOrElse { error ->
+                return fail("Node refused the session: ${friendly(error)}")
+            }
+            nodeSession = openResponse.sessionId to sessionKeyPair
+            nodeUri = node.uri
+            val wgPeer = openResponse.wireguardPeer()
+                ?: return fail("Node did not return a WireGuard payload")
+
+            // (4) Bring the tunnel up.
+            setEvent(SessionEvent.StartingTunnel, node)
+            if (!vpnTunnel.isVpnPrepared(context)) {
+                return fail("VPN permission not granted")
+            }
+            if (wgPeer.publicKey.isBlank()) {
+                return fail("Node returned an empty WireGuard public key")
+            }
+            val nodeHost = runCatching { URI(node.uri).host }.getOrNull()
+                ?: node.uri.removePrefix("https://").removePrefix("http://").substringBefore('/')
+            val config = WgTunnelConfig(
+                interfacePrivateKeyBase64 = wgKeyPair.privateKey.toBase64(),
+                interfaceAddresses = wgPeer.addresses.ifEmpty { listOf(DEFAULT_INTERFACE_ADDRESS) },
+                dnsServers = settings.dnsServers.ifEmpty { DEFAULT_DNS_SERVERS },
+                mtu = wgPeer.mtu,
+                peerPublicKeyBase64 = wgPeer.publicKey,
                 endpointHost = nodeHost,
                 endpointPort = wgPeer.port,
-                interfaceAddresses = config.interfaceAddresses,
-                mtu = config.mtu,
-            ),
-        )
-        _sessionState.value = _sessionState.value.copy(
-            event = SessionEvent.Connected,
-            node = node,
-            sessionId = openResponse.sessionId,
-            channelPda = channelPda,
-            consumption = openResponse.consumption,
-            ledger = openResponse.ledger,
-            startedAtMillis = System.currentTimeMillis(),
-            egressIp = egress,
-            tunnelState = TunnelState.CONNECTED,
-        )
-        emit(SessionEvent.Connected)
-        notificationCenter.showConnected(node.country)
-        startKeepalive()
-        return Result.success(Unit)
+            )
+            vpnTunnel.start(config).getOrElse { error ->
+                // The channel stays OPEN with its escrow; the UI must offer a
+                // close-channel action. Close the half-open node session so the
+                // node stops billing from its side.
+                runCatching {
+                    nodeApi.closeSession(node.uri, openResponse.sessionId, sessionKeyPair)
+                }
+                nodeSession = null
+                return fail("Tunnel start failed: ${error.message}")
+            }
+            tunnelStarted = true
+
+            // (5) Verify real egress through the tunnel. A tunnel that comes
+            // UP but never passes traffic (bad endpoint / handshake) used to
+            // be reported as Connected — now it fails loudly and cleans up.
+            if (!vpnTunnel.verifyTunnelConnectivity()) {
+                return fail("Tunnel is up but no traffic flows — the node endpoint is unreachable. Try another node.")
+            }
+            val egress = vpnTunnel.egressIp()
+
+            // (6) Connected: persist metadata, notify, start the keepalive loop.
+            live = LiveSession(
+                node = node,
+                sessionId = openResponse.sessionId,
+                channelPda = channelPda,
+                channelOpenedAt = channelOpenedAt,
+                sessionKeyPair = sessionKeyPair,
+                basis = basis,
+                price = price,
+            )
+            lastVoucherCumulative = maxOf(
+                openResponse.ledger?.cumulativeBaseUnits ?: 0u,
+                openingCumulative,
+            )
+            keepaliveLoopCount = 0
+            sessionStore.save(
+                PersistedSession(
+                    nodePda = node.pda.toBase58(),
+                    sessionId = openResponse.sessionId,
+                    channelPda = channelPda.toBase58(),
+                    startedAtMillis = System.currentTimeMillis(),
+                    peerPublicKey = wgPeer.publicKey,
+                    endpointHost = nodeHost,
+                    endpointPort = wgPeer.port,
+                    interfaceAddresses = config.interfaceAddresses,
+                    mtu = config.mtu,
+                ),
+            )
+            KeepaliveWorker.schedule(context)
+            _sessionState.value = _sessionState.value.copy(
+                event = SessionEvent.Connected,
+                node = node,
+                sessionId = openResponse.sessionId,
+                channelPda = channelPda,
+                consumption = openResponse.consumption,
+                ledger = openResponse.ledger,
+                startedAtMillis = System.currentTimeMillis(),
+                egressIp = egress,
+                tunnelState = TunnelState.CONNECTED,
+            )
+            emit(SessionEvent.Connected)
+            notificationCenter.showConnected(node.country)
+            startKeepalive()
+            return Result.success(Unit)
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            // Best-effort cleanup of half-open resources so nothing is left
+            // billing in the background, then surface a Failed event.
+            if (tunnelStarted) {
+                runCatching { vpnTunnel.stop() }
+            }
+            nodeSession?.let { (sessionId, keyPair) ->
+                runCatching { nodeApi.closeSession(nodeUri!!, sessionId, keyPair) }
+            }
+            return fail("${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    /** Reads the channel account back with a few retries (propagation lag). */
+    private suspend fun retryFetchChannel(channelPda: Pubkey): ChannelInfo? {
+        repeat(3) { attempt ->
+            programClient.fetchChannel(environment, channelPda).getOrNull()?.let { return it }
+            kotlinx.coroutines.delay(400L * (attempt + 1))
+        }
+        return null
     }
 
     // ------------------------------------------------------------------
@@ -365,13 +433,27 @@ class SessionOrchestrator @Inject constructor(
      */
     suspend fun disconnect(userInitiated: Boolean = true): Result<Unit> {
         val session = live
+        // A disconnect while a connect is still in flight used to leave a
+        // zombie: the connect finished afterwards, published Connected and
+        // restarted billing against the user's explicit wish. Cancel it and
+        // wait for it to finish its (fast, cancellable) cleanup.
+        connectJob?.cancel()
+        runCatching { connectJob?.join() }
+        connectJob = null
         keepaliveJob?.cancel()
         keepaliveJob = null
         reconnectJob?.cancel()
         reconnectJob = null
 
+        // Never tear down from INSIDE the keepalive's own coroutine:
+        // disconnect() cancels keepaliveJob, and the withContext suspension
+        // points below would throw CancellationException mid-teardown,
+        // leaving the tunnel up and the persisted session in the store
+        // (zombie session). When the keepalive detected the node-side close
+        // it now breaks out of its loop and calls disconnect on the parent
+        // scope instead.
         _sessionState.value = _sessionState.value.copy(
-            event = SessionEvent.Disconnected(null).let { it },
+            event = SessionEvent.Disconnected(null),
         )
 
         vpnTunnel.stop()
@@ -405,6 +487,7 @@ class SessionOrchestrator @Inject constructor(
         }
 
         sessionStore.clear()
+        KeepaliveWorker.cancel(context)
         sessionKeyPairOf(session)?.zeroize()
         live = null
         lastVoucherCumulative = 0u
@@ -413,6 +496,15 @@ class SessionOrchestrator @Inject constructor(
         _sessionState.value = _sessionState.value.copy(
             event = event,
             tunnelState = TunnelState.DISCONNECTED,
+            // Clear ALL per-session data: channelPda/consumption/ledger used
+            // to survive a disconnect, so the wallet kept highlighting a
+            // channel as "Active session channel" after the session was gone.
+            channelPda = null,
+            sessionId = null,
+            consumption = null,
+            ledger = null,
+            egressIp = null,
+            startedAtMillis = 0L,
             stats = null,
         )
         emit(event)
@@ -468,11 +560,22 @@ class SessionOrchestrator @Inject constructor(
             if (sessionKeys != null) {
                 val keyPair = Ed25519KeyPair(sessionKeys.first)
                 val status = nodeApi.getSession(node.uri, persisted.sessionId, keyPair).getOrNull()
+                // openedAt is on-chain SECONDS; startedAtMillis is
+                // MILLISECONDS. Mixing them made every voucher signed after
+                // a reattach fail signature verification (wrong openedAt by
+                // ~1000x). Prefer the on-chain channel account, and only
+                // then the node ledger — never wall-clock millis.
+                val channelOpenedAt = status?.ledger?.openedAt
+                    ?: programClient.fetchChannel(
+                        environment,
+                        Pubkey.fromString(persisted.channelPda),
+                    ).getOrNull()?.openedAt
+                    ?: (persisted.startedAtMillis / 1000L)
                 live = LiveSession(
                     node = node,
                     sessionId = persisted.sessionId,
                     channelPda = Pubkey.fromString(persisted.channelPda),
-                    channelOpenedAt = status?.ledger?.openedAt ?: persisted.startedAtMillis,
+                    channelOpenedAt = channelOpenedAt,
                     sessionKeyPair = keyPair,
                 )
                 lastVoucherCumulative = status?.ledger?.cumulativeBaseUnits ?: 0u
@@ -514,12 +617,21 @@ class SessionOrchestrator @Inject constructor(
         }
 
         val wgKeyPair = WgKeyPair()
+        // Terms for the re-opened session mirror the fresh connect: pay per
+        // GB at the node's current on-chain price (nodes enforcing terms
+        // refuse a session opened without them).
+        val reattachPrice = node.channelPricePerGb
         val openResponse = nodeApi.openSession(
             uri = node.uri,
             credentialType = CREDENTIAL_TYPE_CHANNEL,
             channel = Pubkey.fromString(persisted.channelPda),
             peerPublicKeyBase64 = wgKeyPair.publicKey.toBase64(),
             signer = sessionKeyPair,
+            terms = if (reattachPrice > 0uL) {
+                PayerMath.Basis.PER_GB.wire to reattachPrice
+            } else {
+                null
+            },
         ).getOrNull()
         val wgPeer = openResponse?.wireguardPeer()
         if (openResponse == null || wgPeer == null || wgPeer.publicKey.isBlank()) {
@@ -546,12 +658,20 @@ class SessionOrchestrator @Inject constructor(
         }
 
         val channelPda = Pubkey.fromString(persisted.channelPda)
+        // openedAt must be the on-chain SECONDS value (see the reattach note
+        // above): node ledger first, then the on-chain channel account, and
+        // only then persisted startedAt/1000 — never raw milliseconds.
+        val reattachOpenedAt = openResponse.ledger?.openedAt
+            ?: programClient.fetchChannel(environment, channelPda).getOrNull()?.openedAt
+            ?: (persisted.startedAtMillis / 1000L)
         live = LiveSession(
             node = node,
             sessionId = openResponse.sessionId,
             channelPda = channelPda,
-            channelOpenedAt = openResponse.ledger?.openedAt ?: persisted.startedAtMillis,
+            channelOpenedAt = reattachOpenedAt,
             sessionKeyPair = sessionKeyPair,
+            basis = PayerMath.Basis.PER_GB,
+            price = reattachPrice,
         )
         lastVoucherCumulative = openResponse.ledger?.cumulativeBaseUnits ?: 0u
         keepaliveLoopCount = 0
@@ -750,9 +870,14 @@ class SessionOrchestrator @Inject constructor(
 
                 if (status?.status == SESSION_STATUS_CLOSED) {
                     // Node closed the session (escrow exhausted or node
-                    // policy). Tear down locally, alert the user.
-                    disconnect(userInitiated = false)
-                    notificationCenter.showTunnelLost()
+                    // policy). NEVER call disconnect() from inside this
+                    // coroutine: disconnect() cancels keepaliveJob — its own
+                    // job — so the suspension points in the teardown would
+                    // throw CancellationException and abort the teardown
+                    // mid-way (tunnel left up, persisted session left in the
+                    // store = zombie). Break out and run the teardown on the
+                    // parent scope.
+                    live = null
                     break
                 }
 
@@ -809,8 +934,12 @@ class SessionOrchestrator @Inject constructor(
                     )
                     val headroom = PayerMath.headroom(escrow, lastVoucherCumulative)
                     if (nextCumulative > lastVoucherCumulative) {
-                        postVoucher(session, nextCumulative)
-                        lastVoucherCumulative = nextCumulative
+                        // Advance the bookkeeping ONLY when the node accepted
+                        // the voucher; on failure the same cumulative is
+                        // retried next tick.
+                        if (postVoucher(session, nextCumulative).isSuccess) {
+                            lastVoucherCumulative = nextCumulative
+                        }
                     } else if (headroom < blockOwed / 2uL && lastVoucherCumulative < escrow) {
                         // Top up the escrow so the channel can keep paying.
                         val signer = walletManager.txSigner()
@@ -858,6 +987,15 @@ class SessionOrchestrator @Inject constructor(
                 }
             }
         }
+        // The loop exited: either `live` vanished (disconnect elsewhere) or
+        // the node closed the session (live = null above). Run the full
+        // teardown on the PARENT scope — never inside the keepalive job.
+        if (live == null && _sessionState.value.event !is SessionEvent.Disconnected) {
+            scope.launch {
+                runCatching { disconnect(userInitiated = false) }
+                notificationCenter.showTunnelLost()
+            }
+        }
     }
 
     /**
@@ -891,18 +1029,29 @@ class SessionOrchestrator @Inject constructor(
             blockOwed = blockOwed,
         )
         if (nextCumulative > lastVoucherCumulative) {
-            postVoucher(session, nextCumulative)
-            lastVoucherCumulative = nextCumulative
+            if (postVoucher(session, nextCumulative).isSuccess) {
+                lastVoucherCumulative = nextCumulative
+            }
         }
     }
 
     /**
      * Signs and posts a channel voucher attesting [cumulative] consumed base
-     * units. Best-effort: a node hiccup must not kill the loop.
+     * units.
+     *
+     * @return success only when the node accepted the voucher. Callers must
+     *   NOT advance their bookkeeping on failure — a silently-swallowed
+     *   failed POST used to mark the amount as settled even though the node
+     *   never received it (session later killed for non-payment with no
+     *   client-side signal). Retrying the same cumulative next tick is the
+     *   correct behavior.
      */
-    private suspend fun postVoucher(session: LiveSession, cumulative: ULong) {
-        if (cumulative == 0uL) return
-        runCatching {
+    private suspend fun postVoucher(
+        session: LiveSession,
+        cumulative: ULong,
+    ): Result<Unit> {
+        if (cumulative == 0uL) return Result.success(Unit)
+        return runCatching {
             val voucher: SignedVoucher = VoucherSigner.signChannelVoucher(
                 keyPair = session.sessionKeyPair,
                 channelPda = session.channelPda,
@@ -914,7 +1063,7 @@ class SessionOrchestrator @Inject constructor(
                 channel = session.channelPda,
                 voucher = voucher,
                 signer = session.sessionKeyPair,
-            )
+            ).getOrThrow()
         }
     }
 
@@ -927,10 +1076,14 @@ class SessionOrchestrator @Inject constructor(
             ?: status?.consumption?.owedBaseUnits
             ?: lastVoucherCumulative
         lastVoucherCumulative = max(final, lastVoucherCumulative)
-        postVoucher(session, lastVoucherCumulative)
-        // signer is unused: vouchers are signed by the session keypair, not
-        // the wallet key. Parameter kept for symmetry with on-chain calls.
-        signer.hashCode()
+        // Retry the final voucher a few times: it settles the exact last
+        // consumption, so a single node hiccup at disconnect must not lose
+        // it (the node would otherwise redeem less than owed or kill the
+        // channel with unredeemed usage).
+        repeat(3) {
+            if (postVoucher(session, lastVoucherCumulative).isSuccess) return
+            kotlinx.coroutines.delay(1_000L)
+        }
     }
 
     // ------------------------------------------------------------------

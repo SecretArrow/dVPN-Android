@@ -409,7 +409,7 @@ private fun ConnectedCard(
             val escrow = ledger?.escrowBaseUnits
             val used = ledger?.cumulativeBaseUnits
             if (escrow != null && used != null) {
-                val remaining = (escrow - used).coerceAtLeast(0uL)
+                val remaining = if (used >= escrow) 0uL else escrow - used
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = stringResource(

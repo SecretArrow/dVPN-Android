@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -23,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import network.sentinel.dvpn.app.navigation.DvpnApp
@@ -52,9 +52,18 @@ import javax.inject.Inject
  *
  * The [DvpnApp] scaffold (bottom navigation + NavHost) is nested inside the
  * activity-level box so the permission dialog floats above every tab.
+ *
+ * Extends [FragmentActivity] (NOT plain ComponentActivity): the wallet's
+ * biometric unlock constructs a `BiometricPrompt`, which strictly requires
+ * a FragmentActivity host. With ComponentActivity the `context as?
+ * FragmentActivity` cast in WalletScreen always failed, the prompt could
+ * never be shown, and the wallet stayed locked forever with an error on
+ * every unlock tap. FragmentActivity extends ComponentActivity, so every
+ * Activity API the app uses (setContent, viewModels, ActivityResult)
+ * keeps working unchanged.
  */
 @AndroidEntryPoint
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
 

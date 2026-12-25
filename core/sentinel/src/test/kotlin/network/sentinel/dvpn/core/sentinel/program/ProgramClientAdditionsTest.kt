@@ -40,7 +40,7 @@ class ProgramClientAdditionsTest {
     }
 
     private fun buildChannelData(owner: Pubkey): ByteArray {
-        val out = ByteArrayOutputStream(297)
+        val out = ByteArrayOutputStream(299)
         out.write(ByteArray(8)) // discriminator
         out.write(ByteArray(32)) // channel_id
         out.write(owner.bytes) // owner — lands at byte offset 40

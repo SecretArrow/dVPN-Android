@@ -119,7 +119,8 @@ class SolanaRpcClientRetryTest {
 
     @Test
     fun `mint decimals decoded from raw account data`() = runTest {
-        // SPL / Token-2022 mint layout: u64 supply, u8 decimals at offset 8.
+        // SPL / Token-2022 mint layout: COption authority (36) + supply u64,
+        // u8 decimals at offset 44.
         val data = ByteArray(82)
         // supply 1e15 little-endian:
         var supply = 1_000_000_000_000_000L
@@ -127,7 +128,7 @@ class SolanaRpcClientRetryTest {
             data[i] = (supply and 0xFF).toByte()
             supply = supply shr 8
         }
-        data[8] = 6 // decimals
+        data[44] = 6 // decimals
         server.enqueue(
             MockResponse().setBody(
                 """{"jsonrpc":"2.0","result":{"context":{"slot":1},"value":{""" +
